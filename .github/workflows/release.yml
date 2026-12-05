@@ -1,0 +1,90 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install zip
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Build archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          targets=("windows/amd64" "linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64")
+          for target in "${targets[@]}"; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+            dir="release/litebenchy-$os-$arch"
+            mkdir -p "$dir"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w" -o "$dir/litebenchy$ext" ./cmd/litebenchy
+            cp README.md "$dir/"
+            if [ "$os" = "windows" ]; then
+              (cd release && zip -qr "litebenchy-$os-$arch.zip" "litebenchy-$os-$arch")
+            else
+              tar -czf "release/litebenchy-$os-$arch.tar.gz" -C release "litebenchy-$os-$arch"
+            fi
+          done
+          sha256sum release/*.zip release/*.tar.gz > release/checksums.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: litebenchy-binaries
+          path: release/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+
+  dockerhub-description:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update Docker Hub description
+        # The token needs Read, Write, and Delete scopes; Docker Hub's
+        # description PATCH is rejected without the delete scope.
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -fsS -X POST https://hub.docker.com/v2/auth/token \
+            -H 'Content-Type: application/json' \
+            -d "{\"identifier\":\"${DOCKERHUB_USERNAME}\",\"secret\":\"${DOCKERHUB_TOKEN}\"}" \
+            | jq -r .access_token)
+          jq -n \
+            --arg description "$(cat bench/DOCKERHUB_SHORT.txt)" \
+            --arg full_description "$(cat bench/DOCKERHUB.md)" \
+            '{description:$description, full_description:$full_description}' \
+            > /tmp/dockerhub-description.json
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Content-Type: application/json' \
+            --data @/tmp/dockerhub-description.json \
+            "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/litebenchy"

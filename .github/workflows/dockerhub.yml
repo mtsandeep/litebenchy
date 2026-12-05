@@ -1,0 +1,54 @@
+name: dockerhub
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [go, rust, node, python, php]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          # One Docker Hub repository, one tag per fixture stack.
+          # go / rust / node / python / php on main;
+          # go-v0.1.0 (etc.) on version tags.
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/litebenchy
+          tags: |
+            type=raw,value=${{ matrix.stack }},enable={{is_default_branch}}
+            type=ref,event=tag,prefix=${{ matrix.stack }}-
+            type=sha,prefix=${{ matrix.stack }}-sha-
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: bench/apps/${{ matrix.stack }}
+          file: bench/apps/${{ matrix.stack }}/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

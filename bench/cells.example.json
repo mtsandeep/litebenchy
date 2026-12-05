@@ -1,0 +1,6 @@
+[
+  { "name": "go:none",     "url": "https://bench-go.example.com",         "path": "/hello" },
+  { "name": "go:sqlite",   "url": "https://bench-go-sqlite.example.com",  "path": "/db?id=1" },
+  { "name": "go:mysql",    "url": "https://bench-go-mysql.example.com",   "path": "/db?id=1" },
+  { "name": "go:postgres", "url": "https://bench-go-postgres.example.com","path": "/db?id=1" }
+]

@@ -1,0 +1,5 @@
+uvicorn==0.34.0
+asyncpg==0.30.0
+aiomysql==0.2.0
+aiosqlite==0.20.0
+cryptography==44.0.0

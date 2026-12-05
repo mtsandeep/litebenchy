@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy — go:mysql:read</title>
+<style>
+  :root{
+    --bg:#0b0a09; --panel:#12100e; --panel2:#0d0c0a;
+    --line:#2a2620; --line-strong:#4a4137;
+    --fg:#f8f2e7; --muted:#b9ad9c; --faint:#8b8071;
+    --accent:#e0602f; --accent-soft:#f08a5d;
+    --good:#6fcf97; --warn:#d9a441; --bad:#e06a4f; --blue:#7fb2e5;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background-color:var(--bg);
+    background-image:
+      radial-gradient(1100px 520px at 50% -18%, #2a1409 0%, transparent 62%),
+      radial-gradient(#ffffff08 .7px, transparent .7px);
+    background-size:auto, 22px 22px;
+    color:var(--fg);
+    font:13px/1.6 var(--mono);
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px 16px;}
+  code{background:var(--panel2);padding:1px 6px;border-radius:3px;font-size:12px;color:var(--muted);}
+  a{color:var(--blue);text-decoration:none;border-bottom:1px solid transparent;}
+  a:hover{border-bottom-color:var(--blue);}
+  .hero{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;padding:34px 0 20px;margin-bottom:20px;border-bottom:1px solid var(--accent);}
+  .hero h1{font-family:var(--serif);font-size:clamp(32px,4vw,44px);font-weight:600;line-height:1.04;letter-spacing:-.025em;margin:0 0 8px;}
+  .hero h1 b{color:var(--blue);font-weight:600;}
+  .hero .target{color:var(--muted);font-size:12px;word-break:break-all;}
+  .print{border:1px solid var(--blue);background:transparent;color:var(--blue);border-radius:3px;padding:8px 12px;cursor:pointer;font:12px var(--mono);letter-spacing:.06em;text-transform:uppercase;}
+  .print:hover{background:var(--blue);color:var(--bg);}
+  .icon-btn{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--line-strong);color:var(--muted);border-radius:3px;padding:4px 8px;cursor:pointer;font:12px var(--mono);}
+  .icon-btn:hover{border-color:var(--blue);color:var(--blue);}
+  .sample-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);background:var(--panel2);font-size:12px;}
+  .muted{color:var(--muted);}
+  .badge{display:inline-block;border-radius:3px;padding:2px 8px;font-size:12px;font-weight:600;background:#101a24;color:var(--blue);border:1px solid #2e4b66;}
+  .modal{position:fixed;inset:0;display:none;z-index:100;}
+  .modal.open{display:flex;align-items:center;justify-content:center;}
+  .modal-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.72);}
+  .modal-box{position:relative;width:min(90vw,1100px);height:85vh;background:var(--panel);border:1px solid var(--line-strong);border-radius:4px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.6);}
+  .modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:12px;}
+  .modal-body{flex:1;overflow:auto;padding:14px 16px;background:var(--panel2);}
+  .modal-body pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--muted);}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 24px;margin:0 0 24px;padding:12px 16px;background:#171310;border:1px solid var(--line);border-radius:4px;font-size:12px;}
+  .meta span{color:#a99d8b;text-transform:uppercase;letter-spacing:.1em;}
+  .meta b{color:#d8cbb7;font-weight:500;}
+  .scoreboard{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1.88fr);gap:14px;margin-bottom:24px;}
+  .lead{position:relative;overflow:hidden;background:linear-gradient(135deg,rgba(111,207,151,.10),transparent 58%),var(--panel);border:1px solid var(--line);border-top:2px solid var(--good);border-radius:4px;padding:18px 20px 16px;}
+  .lead::after{content:"";position:absolute;right:-56px;bottom:-74px;width:190px;height:190px;border:1px solid rgba(111,207,151,.18);border-radius:50%;pointer-events:none;}
+  .lead-top{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+  .kicker{color:var(--muted);font-size:12px;letter-spacing:.14em;text-transform:uppercase;}
+  .pill{display:inline-block;border:1px solid #2e5a3e;background:#102016;color:var(--good);border-radius:3px;padding:2px 8px;font-size:12px;letter-spacing:.04em;white-space:nowrap;}
+  .lead-value{display:flex;align-items:baseline;gap:8px;margin:12px 0 4px;}
+  .lead-value .num{font-family:var(--serif);font-size:clamp(48px,6vw,68px);line-height:.92;font-weight:600;letter-spacing:-.04em;color:var(--fg);}
+  .lead-value .unit{color:var(--good);font-size:12px;letter-spacing:.14em;text-transform:uppercase;}
+  .lead-meta{color:var(--muted);font-size:12px;}
+  .lead-note{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--faint);font-size:12px;max-width:44ch;}
+  .rail{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+  .stat{display:flex;flex-direction:column;justify-content:space-between;min-height:100px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:14px 16px;}
+  .stat .k{color:var(--muted);font-size:12px;letter-spacing:.12em;text-transform:uppercase;}
+  .stat .v{color:var(--fg);font-family:var(--serif);font-size:29px;font-weight:600;line-height:1.1;letter-spacing:-.02em;margin:6px 0 2px;}
+  .stat .v small{font-family:var(--mono);font-size:12px;font-weight:400;letter-spacing:0;color:var(--muted);}
+  .stat .s{color:var(--muted);font-size:12px;}
+  .stat.good .v{color:var(--good);} .stat.warn .v{color:var(--warn);} .stat.bad .v{color:var(--bad);}
+  .stat.good{border-top:2px solid var(--good);} .stat.warn{border-top:2px solid var(--warn);} .stat.bad{border-top:2px solid var(--bad);}
+  .good{color:var(--good);} .warn{color:var(--warn);} .bad{color:var(--bad);}
+  .note{background:var(--panel);border:1px solid var(--line);border-left:2px solid var(--blue);border-radius:4px;padding:16px 18px;margin:0 0 24px;}
+  .note h2{font-family:var(--serif);font-size:20px;font-weight:600;margin:0 0 8px;}
+  .note p{margin:0 0 8px;color:var(--muted);} .note p:last-child{margin-bottom:0;}
+  .note b{color:var(--fg);}
+  section{margin:0 0 30px;}
+  section > h2{font-family:var(--serif);font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 12px;display:flex;align-items:center;gap:10px;}
+  section > h2::before{content:"";width:18px;height:1px;background:var(--blue);display:inline-block;}
+  .charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .chart{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 14px 6px;}
+  .chart h3{font-size:12px;margin:0 0 2px;color:var(--faint);font-weight:400;text-transform:uppercase;letter-spacing:.1em;}
+  .chart canvas{width:100%;height:220px;display:block;}
+  .legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:6px 2px 14px;}
+  .legend i{display:inline-block;width:18px;height:3px;border-radius:1px;vertical-align:middle;margin-right:6px;}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;}
+  th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;font-size:12px;}
+  th:first-child,td:first-child{text-align:left;}
+  thead th{color:var(--faint);font-weight:400;font-size:12px;text-transform:uppercase;letter-spacing:.08em;background:var(--panel2);}
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:#181310;}
+  tr.best{background:#102016;}
+  tr.best td{color:var(--fg);}
+  .star{color:var(--good);font-weight:700;}
+  .fail-bad{color:var(--bad);font-weight:600;} .fail-warn{color:var(--warn);} .ok{color:var(--good);}
+  details{background:var(--panel);border:1px solid var(--line);border-radius:4px;margin:0 0 12px;overflow:hidden;}
+  details > summary{padding:12px 16px;cursor:pointer;color:var(--muted);font-size:12px;list-style:none;}
+  details > summary::-webkit-details-marker{display:none;}
+  details > summary::before{content:"▸ ";color:var(--blue);}
+  details[open] > summary::before{content:"▾ ";}
+  details table{border:0;border-radius:0;border-top:1px solid var(--line);}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:16px 18px;}
+  .panel h3{margin:0 0 8px;font-family:var(--serif);font-size:18px;font-weight:600;}
+  .panel p,.panel li{color:var(--muted);margin:0 0 6px;font-size:12px;}
+  .panel ul{margin:0;padding-left:18px;}
+  .panel b{color:var(--fg);}
+  .kbd{background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:2px 7px;font-family:var(--mono);font-size:12px;}
+  pre{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:12px 14px;overflow:auto;font-size:12px;color:var(--muted);}
+  footer{margin-top:34px;color:var(--faint);font-size:12px;border-top:1px solid var(--line-strong);padding-top:14px;}
+  @media (max-width:820px){ .scoreboard{grid-template-columns:1fr} .charts,.cols{grid-template-columns:1fr} }
+  @media (max-width:520px){ .rail{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div>
+      <h1>litebenchy <b>go:mysql:read</b></h1>
+      <div class="target">target → <code>https://bench-go-mysql.example.com/db?id={id}</code></div>
+    </div>
+    <button class="print" onclick="window.print()">Print / Save PDF</button>
+  </div>
+
+  <div class="meta">
+    <div><span>Generated</span> <b>2026-12-05 14:05:00</b></div>
+    <div><span>Target SLA</span> <b>p95 ≤ 250 ms</b></div>
+    <div><span>Think time</span> <b>0.2s</b></div>
+    <div><span>Real-user think</span> <b>5s</b></div>
+    <div><span>Sample cap</span> <b>16 KB</b></div>
+    <div><span>Method</span> <b>GET</b></div>
+    <div><span>Auth</span> <b>preauth</b></div>
+    <div><span>TLS verify</span> <b>off</b></div>
+    <div><span>Step</span> <b>10s</b></div>
+    <div><span>Reps</span> <b>3</b></div>
+    <div><span>VU steps</span> <b>10, 25, 50, 100, 200</b></div>
+  </div>
+
+  <section class="scoreboard">
+    <div class="lead">
+      <div class="lead-top">
+        <span class="kicker">At-SLA capacity</span>
+        <span class="pill">p95 ≤ 250 ms</span>
+      </div>
+      <div class="lead-value"><span class="num">842.40</span><span class="unit">rps</span></div>
+      <div class="lead-meta">median of 3 reps · 100 VUs held</div>
+      <div class="lead-note">The highest step that still meets the SLA. This is the number to quote as usable capacity.</div>
+    </div>
+    <div class="rail">
+      <div class="stat warn">
+        <span class="k">Break point</span>
+        <span class="v">200 <small>VUs</small></span>
+        <span class="s">first step off-SLA / failing</span>
+      </div>
+      <div class="stat">
+        <span class="k">Peak RPS</span>
+        <span class="v">1,310.80</span>
+        <span class="s">highest step, any latency</span>
+      </div>
+      <div class="stat good">
+        <span class="k">Best rep</span>
+        <span class="v">#2 <small>· 861.90 rps</small></span>
+        <span class="s">at SLA</span>
+      </div>
+      <div class="stat">
+        <span class="k">Concurrent users</span>
+        <span class="v good">≈ 4,253</span>
+        <span class="s">5s think · vs 100 VUs tested</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="note">
+    <h2>What this means (read before quoting the number)</h2>
+    <p>This is a <b>single-endpoint, closed-loop</b> test: each VU sends one request to the target URL <b>as-is</b>, waits for the response, then sleeps <b>0.2s</b>. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".</p>
+    <p>Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code> — for this run that's <b>≈ 4253 users</b> at a 5s think time (service ~48.4ms), versus the 100 VUs tested. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
+  </div>
+
+  <section>
+    <h2>Throughput &amp; latency</h2>
+    <div class="legend"><span><i style="background:var(--good)"></i>best rep</span><span><i style="background:var(--blue)"></i>other reps</span><span><i style="background:var(--warn)"></i>SLA</span></div>
+    <div class="charts">
+      <div class="chart"><h3>Requests / sec vs VUs</h3><canvas id="rpsChart"></canvas></div>
+      <div class="chart"><h3>p95 latency (ms) vs VUs</h3><canvas id="p95Chart"></canvas></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Per-rep best</h2>
+    <table>
+      <thead><tr><th>Rep</th><th>At-SLA RPS</th><th>Break</th><th>Best VUs</th><th>Best RPS</th><th>p95 @ best</th></tr></thead>
+      <tbody>
+
+        <tr class="">
+          <td>1</td>
+          <td>842.40</td>
+          <td><span class="warn">200 VUs</span></td>
+          <td>100</td>
+          <td>1280.60</td>
+          <td>240.8</td>
+        </tr>
+
+        <tr class="best">
+          <td><span class="star">★</span> 2</td>
+          <td>861.90</td>
+          <td><span class="warn">200 VUs</span></td>
+          <td>100</td>
+          <td>1310.80</td>
+          <td>230.6</td>
+        </tr>
+
+        <tr class="">
+          <td>3</td>
+          <td>798.20</td>
+          <td><span class="warn">100 VUs</span></td>
+          <td>50</td>
+          <td>1151.00</td>
+          <td>175.4</td>
+        </tr>
+
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Details</h2>
+
+    <details open>
+      <summary>Rep 1 · at-SLA 842.40 rps · breaks at 200 VUs</summary>
+
+      <table>
+        <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
+        <tbody>
+
+          <tr>
+            <td>10</td><td>8420</td><td>842.00</td>
+            <td>12.4</td><td>42.1</td><td>80.2</td><td>180.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+
+              <button class="icon-btn" onclick="openModal('sample-1-10')" title="View sample response" aria-label="View sample response">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>
+
+            </td>
+          </tr>
+
+          <tr>
+            <td>25</td><td>11052</td><td>1105.20</td>
+            <td>18.7</td><td>88.4</td><td>160.2</td><td>240.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>50</td><td>12048</td><td>1204.80</td>
+            <td>30.2</td><td>160.5</td><td>280.1</td><td>380.0</td>
+            <td class="fail-warn">0.02</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>100</td><td>12806</td><td>1280.60</td>
+            <td>50.1</td><td>240.8</td><td>410.2</td><td>520.0</td>
+            <td class="fail-warn">0.10</td>
+            <td style="text-align:right">
+
+              <button class="icon-btn" onclick="openModal('sample-1-100')" title="View sample response" aria-label="View sample response">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>
+
+            </td>
+          </tr>
+
+          <tr>
+            <td>200</td><td>12104</td><td>1210.40</td>
+            <td>80.2</td><td>410.3</td><td>780.5</td><td>980.0</td>
+            <td class="fail-bad">6.40</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+        </tbody>
+      </table>
+    </details>
+
+    <details open>
+      <summary>Rep 2 · at-SLA 861.90 rps · breaks at 200 VUs · <span class="star">★ best</span></summary>
+
+      <table>
+        <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
+        <tbody>
+
+          <tr>
+            <td>10</td><td>8619</td><td>861.90</td>
+            <td>11.9</td><td>39.8</td><td>76.1</td><td>170.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>25</td><td>11248</td><td>1124.80</td>
+            <td>17.8</td><td>82.6</td><td>150.4</td><td>230.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>50</td><td>12320</td><td>1232.00</td>
+            <td>28.9</td><td>151.2</td><td>260.7</td><td>360.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>100</td><td>13108</td><td>1310.80</td>
+            <td>48.4</td><td>230.6</td><td>390.8</td><td>500.0</td>
+            <td class="fail-warn">0.05</td>
+            <td style="text-align:right">
+
+              <button class="icon-btn" onclick="openModal('sample-2-100')" title="View sample response" aria-label="View sample response">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>
+
+            </td>
+          </tr>
+
+          <tr>
+            <td>200</td><td>12420</td><td>1242.00</td>
+            <td>76.3</td><td>390.1</td><td>740.2</td><td>940.0</td>
+            <td class="fail-warn">1.20</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+        </tbody>
+      </table>
+    </details>
+
+    <details open>
+      <summary>Rep 3 · at-SLA 798.20 rps · breaks at 100 VUs</summary>
+
+      <table>
+        <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
+        <tbody>
+
+          <tr>
+            <td>10</td><td>7982</td><td>798.20</td>
+            <td>13.8</td><td>46.2</td><td>88.4</td><td>190.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>25</td><td>10420</td><td>1042.00</td>
+            <td>20.4</td><td>96.2</td><td>175.8</td><td>260.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>50</td><td>11510</td><td>1151.00</td>
+            <td>32.6</td><td>175.4</td><td>300.6</td><td>410.0</td>
+            <td class="ok">0.00</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+          <tr>
+            <td>100</td><td>11840</td><td>1184.00</td>
+            <td>58.2</td><td>268.7</td><td>460.4</td><td>580.0</td>
+            <td class="fail-warn">0.10</td>
+            <td style="text-align:right">
+
+              <button class="icon-btn" onclick="openModal('sample-3-100')" title="View sample response" aria-label="View sample response">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>
+
+            </td>
+          </tr>
+
+          <tr>
+            <td>200</td><td>10960</td><td>1096.00</td>
+            <td>92.1</td><td>460.8</td><td>860.3</td><td>1100.0</td>
+            <td class="fail-bad">9.80</td>
+            <td style="text-align:right">
+              —
+            </td>
+          </tr>
+
+        </tbody>
+      </table>
+    </details>
+
+  </section>
+
+
+  <div class="modal" id="sample-1-10">
+    <div class="modal-backdrop" onclick="closeModal('sample-1-10')"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong>Rep 1 · 10 VUs · 200 · application/json · 69 bytes</strong>
+        <button class="icon-btn" onclick="closeModal('sample-1-10')" aria-label="Close">✕ close</button>
+      </div>
+      <div class="modal-body"><pre>{&#34;id&#34;:42,&#34;name&#34;:&#34;item-42&#34;,&#34;payload&#34;:&#34;abcdefghijabcdefghijabcdefghij&#34;}</pre></div>
+    </div>
+  </div>
+
+  <div class="modal" id="sample-1-100">
+    <div class="modal-backdrop" onclick="closeModal('sample-1-100')"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong>Rep 1 · 100 VUs · 200 · application/json · 302 of 20000 bytes</strong>
+        <button class="icon-btn" onclick="closeModal('sample-1-100')" aria-label="Close">✕ close</button>
+      </div>
+      <div class="modal-body"><pre>{&#34;id&#34;:42,&#34;name&#34;:&#34;item-42&#34;,&#34;payload&#34;:&#34;00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000&#34;,&#34;note&#34;:&#34;truncated sample response used for the report preview&#34;}</pre></div>
+    </div>
+  </div>
+
+  <div class="modal" id="sample-2-100">
+    <div class="modal-backdrop" onclick="closeModal('sample-2-100')"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong>Rep 2 · 100 VUs · 200 · application/json · 69 bytes</strong>
+        <button class="icon-btn" onclick="closeModal('sample-2-100')" aria-label="Close">✕ close</button>
+      </div>
+      <div class="modal-body"><pre>{&#34;id&#34;:42,&#34;name&#34;:&#34;item-42&#34;,&#34;payload&#34;:&#34;abcdefghijabcdefghijabcdefghij&#34;}</pre></div>
+    </div>
+  </div>
+
+  <div class="modal" id="sample-3-100">
+    <div class="modal-backdrop" onclick="closeModal('sample-3-100')"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong>Rep 3 · 100 VUs · 200 · application/json · 302 of 20000 bytes</strong>
+        <button class="icon-btn" onclick="closeModal('sample-3-100')" aria-label="Close">✕ close</button>
+      </div>
+      <div class="modal-body"><pre>{&#34;id&#34;:42,&#34;name&#34;:&#34;item-42&#34;,&#34;payload&#34;:&#34;00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000&#34;,&#34;note&#34;:&#34;truncated sample response used for the report preview&#34;}</pre></div>
+    </div>
+  </div>
+
+
+
+  <section>
+    <h2>Authentication</h2>
+    <div class="panel">
+      <p><b>Mode:</b> preauth</p>
+      <p><b>Headers set:</b> <code>Authorization</code>, <code>X-API-Key</code></p>
+      <p><b>Cookies set:</b> <code>session</code>, <code>csrf</code></p>
+      <p><b>Pre-auth URL:</b> <code>https://bench-go-mysql.example.com/login</code></p>
+      <p style="color:var(--muted);font-size:12px;margin:8px 0 0">Values are never written to the report — only names are shown.</p>
+    </div>
+  </section>
+
+
+  <section class="cols">
+    <div class="panel">
+      <h3>Method</h3>
+      <ul>
+        <li><b>Closed-loop</b>: each VU sends one request, waits, then sleeps <b>0.2s</b>.</li>
+        <li><b>Single endpoint</b>, cache-busted per request (<code>?_t=…</code> + <code>Cache-Control: no-cache</code>).</li>
+        <li><b>As deployed</b> — the target URL is hit as-is; any reverse proxy, CDN, or TLS terminator in front is part of the measurement.</li>
+        <li><b>Stepped VUs</b>: [10, 25, 50, 100, 200], <b>10s</b>/step, <b>3</b> reps.</li>
+        <li><b>At-SLA</b> = best step whose p95 ≤ 250ms and fail &lt; 5%.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>What this does <i>not</i> measure</h3>
+      <ul>
+        <li>Multi-request page loads (JS/CSS/asset fan-out).</li>
+        <li>Bursty / diurnal traffic — this is steady state.</li>
+        <li>Auth, sessions, or writes (unless the endpoint does them).</li>
+        <li>Cold cache / cold DB — reads are warm.</li>
+        <li>SQLite is in-process; MySQL/Postgres are networked containers.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>Metrics</h2>
+    <div class="panel">
+      <ul>
+        <li><b>RPS</b> — requests per second reported by k6 for the step (requests ÷ step duration, not an instantaneous peak).</li>
+        <li><b>med / p95 / p99</b> — full request→response latency percentiles.</li>
+        <li><b>fail %</b> — HTTP non-2xx/3xx rate.</li>
+        <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ 250ms.</li>
+        <li><b>Break</b> — the first VU step that leaves the SLA or shows failures (headroom).</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>Reproduce</h2>
+    <pre>litebenchy --url "https://bench-go-mysql.example.com/db?id={id}" --cell "go:mysql:read" --method GET --sla 250 --think 0.2 --real-think 5 --sample-limit 16 --vus "10,25,50,100,200" --duration 10s --reps 3</pre>
+  </section>
+
+  <footer>
+    Generated by <b>litebenchy</b> · 2026-12-05 14:05:00 · RPS is a step average, not a peak. · <a href="https://litebenchy.e4dx.com" target="_blank" rel="noreferrer">docs ↗</a>
+  </footer>
+</div>
+
+<script>
+const REPORT = {"generated_at":"2026-12-05T14:05:00+05:30","target":"https://bench-go-mysql.example.com/db?id={id}","cell":"go:mysql:read","sla_ms":250,"think_sec":0.2,"real_think_sec":5,"sample_limit":16,"method":"GET","auth_mode":"preauth","header_names":["Authorization","X-API-Key"],"cookie_names":["session","csrf"],"pre_auth_url":"https://bench-go-mysql.example.com/login","insecure":true,"vus":[10,25,50,100,200],"duration":"10s","reps":3,"runs":[{"cell":"go:mysql:read","url":"https://bench-go-mysql.example.com/db?id={id}","rep":1,"sla_ms":250,"samples":[{"vus":10,"reqs":8420,"rps":842,"med_ms":12.4,"p95_ms":42.1,"p99_ms":80.2,"max_ms":180,"fail_pct":0,"resp":{"status":200,"content_type":"application/json","bytes":69,"truncated":false}},{"vus":25,"reqs":11052,"rps":1105.2,"med_ms":18.7,"p95_ms":88.4,"p99_ms":160.2,"max_ms":240,"fail_pct":0},{"vus":50,"reqs":12048,"rps":1204.8,"med_ms":30.2,"p95_ms":160.5,"p99_ms":280.1,"max_ms":380,"fail_pct":0.02},{"vus":100,"reqs":12806,"rps":1280.6,"med_ms":50.1,"p95_ms":240.8,"p99_ms":410.2,"max_ms":520,"fail_pct":0.1,"resp":{"status":200,"content_type":"application/json","bytes":20000,"truncated":true}},{"vus":200,"reqs":12104,"rps":1210.4,"med_ms":80.2,"p95_ms":410.3,"p99_ms":780.5,"max_ms":980,"fail_pct":6.4}],"at_sla_rps":842.4,"break_vus":200},{"cell":"go:mysql:read","url":"https://bench-go-mysql.example.com/db?id={id}","rep":2,"sla_ms":250,"samples":[{"vus":10,"reqs":8619,"rps":861.9,"med_ms":11.9,"p95_ms":39.8,"p99_ms":76.1,"max_ms":170,"fail_pct":0},{"vus":25,"reqs":11248,"rps":1124.8,"med_ms":17.8,"p95_ms":82.6,"p99_ms":150.4,"max_ms":230,"fail_pct":0},{"vus":50,"reqs":12320,"rps":1232,"med_ms":28.9,"p95_ms":151.2,"p99_ms":260.7,"max_ms":360,"fail_pct":0},{"vus":100,"reqs":13108,"rps":1310.8,"med_ms":48.4,"p95_ms":230.6,"p99_ms":390.8,"max_ms":500,"fail_pct":0.05,"resp":{"status":200,"content_type":"application/json","bytes":69,"truncated":false}},{"vus":200,"reqs":12420,"rps":1242,"med_ms":76.3,"p95_ms":390.1,"p99_ms":740.2,"max_ms":940,"fail_pct":1.2}],"at_sla_rps":861.9,"break_vus":200},{"cell":"go:mysql:read","url":"https://bench-go-mysql.example.com/db?id={id}","rep":3,"sla_ms":250,"samples":[{"vus":10,"reqs":7982,"rps":798.2,"med_ms":13.8,"p95_ms":46.2,"p99_ms":88.4,"max_ms":190,"fail_pct":0},{"vus":25,"reqs":10420,"rps":1042,"med_ms":20.4,"p95_ms":96.2,"p99_ms":175.8,"max_ms":260,"fail_pct":0},{"vus":50,"reqs":11510,"rps":1151,"med_ms":32.6,"p95_ms":175.4,"p99_ms":300.6,"max_ms":410,"fail_pct":0},{"vus":100,"reqs":11840,"rps":1184,"med_ms":58.2,"p95_ms":268.7,"p99_ms":460.4,"max_ms":580,"fail_pct":0.1,"resp":{"status":200,"content_type":"application/json","bytes":20000,"truncated":true}},{"vus":200,"reqs":10960,"rps":1096,"med_ms":92.1,"p95_ms":460.8,"p99_ms":860.3,"max_ms":1100,"fail_pct":9.8}],"at_sla_rps":798.2,"break_vus":100}]};
+const BEST =  2 ;
+const SLA =  250 ;
+
+function openModal(id){var m=document.getElementById(id); if(m){m.classList.add('open');}}
+function closeModal(id){var m=document.getElementById(id); if(m){m.classList.remove('open');}}
+document.addEventListener('keydown',function(e){if(e.key==='Escape'){document.querySelectorAll('.modal.open').forEach(function(m){m.classList.remove('open');});}});
+
+function draw(id, metric, withSla) {
+  const c = document.getElementById(id);
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth || 400, H = 220;
+  c.width = W * dpr; c.height = H * dpr;
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const vus = [...new Set(REPORT.runs.flatMap(r => r.samples.map(s => s.vus)))].sort((a, b) => a - b);
+  let maxY = 0;
+  REPORT.runs.forEach(r => r.samples.forEach(s => { maxY = Math.max(maxY, s[metric]); }));
+  if (withSla) maxY = Math.max(maxY, SLA * 1.2);
+  maxY = maxY || 1;
+
+  const padL = 54, padR = 14, padT = 14, padB = 28;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const xFor = i => vus.length === 1 ? padL + pw / 2 : padL + (i / (vus.length - 1)) * pw;
+  const yFor = v => padT + ph - (Math.min(v, maxY) / maxY) * ph;
+
+  ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';
+  ctx.strokeStyle = '#2a2620'; ctx.fillStyle = '#8b8071';
+  for (let k = 0; k <= 4; k++) {
+    const v = maxY * k / 4, y = yFor(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    ctx.fillText(v >= 100 ? v.toFixed(0) : v.toFixed(1), 6, y + 4);
+  }
+  vus.forEach((v, i) => ctx.fillText(String(v), xFor(i) - 6, H - 9));
+
+  if (withSla) {
+    const y = yFor(SLA);
+    ctx.strokeStyle = '#d9a441'; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#d9a441'; ctx.fillText('SLA ' + SLA + 'ms', padL + pw - 74, y - 5);
+  }
+
+  REPORT.runs.forEach(r => {
+    const isBest = r.rep === BEST;
+    ctx.strokeStyle = isBest ? '#6fcf97' : '#7fb2e5';
+    ctx.lineWidth = isBest ? 2.5 : 1.2;
+    ctx.globalAlpha = isBest ? 1 : 0.55;
+    ctx.beginPath();
+    r.samples.forEach((s, i) => {
+      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    r.samples.forEach(s => {
+      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      ctx.fillStyle = isBest ? '#6fcf97' : '#7fb2e5';
+      ctx.beginPath(); ctx.arc(x, y, isBest ? 3 : 2, 0, Math.PI * 2); ctx.fill();
+    });
+  });
+}
+
+function render() { draw('rpsChart', 'rps', false); draw('p95Chart', 'p95_ms', true); }
+window.addEventListener('resize', render);
+document.addEventListener('DOMContentLoaded', render);
+</script>
+</body>
+</html>

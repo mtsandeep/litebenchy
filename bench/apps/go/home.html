@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy fixture</title>
+<style>
+  :root{
+    --bg:#0b0a09;
+    --panel:#12100e;
+    --ink:#f8f2e7;
+    --muted:#b9ad9c;
+    --faint:#8b8071;
+    --rule:#2a2620;
+    --rule-strong:#4a4137;
+    --accent:#e0602f;
+    --accent-soft:#f08a5d;
+    --tint:#181310;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  }
+  *{box-sizing:border-box}
+  html,body{min-height:100%}
+  body{
+    margin:0;
+    padding:0 24px 16px;
+    background-color:var(--bg);
+    background-image:
+      radial-gradient(1000px 520px at 50% -18%, #2a1409 0%, transparent 62%),
+      radial-gradient(#ffffff08 .7px, transparent .7px);
+    background-size:auto, 22px 22px;
+    color:var(--ink);
+    font:13px/1.6 var(--mono);
+    -webkit-font-smoothing:antialiased;
+  }
+  .sheet{
+    width:min(880px, 100%);
+    margin:0 auto;
+  }
+  .hero{
+    padding:56px 0 42px;
+    text-align:center;
+  }
+  .icons{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:13px;
+    height:36px;
+  }
+  .icons img{
+    display:block;
+    width:32px;
+    height:32px;
+    opacity:.9;
+  }
+  .icons .plus{
+    color:var(--faint);
+    font-size:12px;
+    letter-spacing:0;
+  }
+  h1{
+    margin:20px 0 0;
+    font-family:var(--serif);
+    font-size:clamp(40px, 6.2vw, 58px);
+    font-weight:600;
+    line-height:1.02;
+    letter-spacing:-.028em;
+  }
+  h1 em{
+    color:var(--muted);
+    font-weight:400;
+  }
+  .spec{
+    margin:19px 0 0;
+    color:var(--muted);
+    font-size:12px;
+    letter-spacing:.01em;
+  }
+  .spec b{
+    margin-right:10px;
+    color:var(--faint);
+    font-size:12px;
+    font-weight:400;
+    letter-spacing:.14em;
+    text-transform:uppercase;
+  }
+  .facts{
+    display:flex;
+    flex-wrap:wrap;
+    align-items:stretch;
+    justify-content:center;
+    padding:14px 0;
+    border-top:1px solid var(--accent);
+    border-bottom:1px solid var(--accent);
+  }
+  .fact{
+    padding:0 22px;
+    border-left:1px solid var(--accent);
+    text-align:left;
+  }
+  .fact:first-child{padding-left:0;border-left:0}
+  .fact:last-child{padding-right:0}
+  .fact .k{
+    display:block;
+    color:var(--faint);
+    font-size:12px;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+  }
+  .fact .v{
+    display:block;
+    margin-top:3px;
+    color:var(--ink);
+    font-size:12px;
+    white-space:nowrap;
+  }
+  .fact .v.ready{color:var(--ink);font-weight:600}
+  .fact .v.ready::before{
+    content:"";
+    display:inline-block;
+    width:6px;
+    height:6px;
+    margin-right:6px;
+    vertical-align:1px;
+    border-radius:50%;
+    background:var(--accent);
+  }
+  .fact a{
+    color:var(--accent);
+    text-decoration:none;
+    border-bottom:1px solid transparent;
+    transition:border-color .13s ease;
+  }
+  .fact a:hover,
+  .fact a:focus-visible{
+    border-bottom-color:var(--accent);
+    outline:none;
+  }
+  .routes{margin-top:34px}
+  .sect{
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    margin-bottom:3px;
+    color:var(--faint);
+    font-size:12px;
+    letter-spacing:.16em;
+    text-transform:uppercase;
+  }
+  .rlist{
+    counter-reset:route;
+    border-top:1px solid var(--rule-strong);
+  }
+  .row{
+    display:flex;
+    align-items:baseline;
+    gap:12px;
+    padding:13px 4px;
+    border-bottom:1px solid var(--rule);
+    color:var(--ink);
+    text-decoration:none;
+    transition:background .13s ease;
+  }
+  .row:last-child{border-bottom:1px solid var(--rule-strong)}
+  .row:hover,
+  .row:focus-visible{
+    background:var(--tint);
+    outline:none;
+  }
+  .no{
+    flex:none;
+    width:32px;
+    color:var(--faint);
+    font-family:var(--serif);
+    font-size:18px;
+    font-style:italic;
+    line-height:1;
+    letter-spacing:0;
+  }
+  .no::before{counter-increment:route;content:counter(route, decimal-leading-zero)}
+  .m{
+    flex:none;
+    width:46px;
+    color:var(--muted);
+    font-size:12px;
+    letter-spacing:.1em;
+  }
+  .m.post{color:var(--accent)}
+  .path{
+    flex:none;
+    color:var(--ink);
+    font-size:13px;
+    white-space:nowrap;
+  }
+  .leader{
+    flex:1;
+    min-width:18px;
+    align-self:center;
+    border-bottom:1px dotted var(--faint);
+  }
+  .desc{
+    flex:none;
+    color:var(--muted);
+    font-size:12px;
+    white-space:nowrap;
+  }
+  .act{
+    flex:none;
+    width:16px;
+    color:var(--accent);
+    font-size:12px;
+    text-align:right;
+    transition:transform .13s ease;
+  }
+  button.act{
+    padding:0;
+    border:0;
+    background:none;
+    color:var(--accent);
+    font-family:inherit;
+    font-size:12px;
+    line-height:inherit;
+    cursor:pointer;
+  }
+  .row:hover .act,
+  .row:focus-visible .act{transform:translateX(4px)}
+  .row:hover .no,
+  .row:focus-visible .no{color:var(--accent)}
+  .mission{
+    margin:38px 0 0;
+    text-align:center;
+  }
+  .mission p{
+    max-width:60ch;
+    margin:0 auto;
+    color:var(--muted);
+    font-family:var(--serif);
+    font-size:clamp(18px, 2.4vw, 22px);
+    line-height:1.45;
+    letter-spacing:-.01em;
+  }
+  .mission b{
+    color:var(--ink);
+    font-weight:600;
+  }
+  .footer{
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    gap:16px;
+    margin-top:22px;
+    color:var(--faint);
+    font-size:12px;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+  }
+  @media (max-width:620px){
+    body{padding:0 18px 16px}
+    .hero{padding:38px 0 30px}
+    .facts{gap:10px 0}
+    .fact{flex:1 1 30%; padding:2px 10px; border-left:0}
+    .fact:first-child{padding-left:10px}
+    .fact:last-child{padding-right:10px}
+    .fact .v{white-space:normal}
+    .desc{display:none}
+    .leader{min-width:10px}
+    .path{font-size:12px}
+    .no{width:28px;font-size:16px}
+  }
+</style>
+</head>
+<body>
+<main class="sheet">
+  <section class="hero">
+    <div class="icons">{{ICONS}}</div>
+    <h1>litebenchy <em>fixture</em></h1>
+    <p class="spec"><b>bundle</b>JSON · numbers · Σi² · sha256 · reverse</p>
+  </section>
+
+  <section class="facts">{{FACTS}}</section>
+
+  <section class="routes">
+    <div class="sect"><span>routes</span><span>{{COUNT}}</span></div>
+    <nav class="rlist" aria-label="endpoints">{{ROWS}}</nav>
+  </section>
+
+  <footer class="mission">
+    <p>litebenchy finds the <b>real request ceiling</b> of a deployed web stack — through its proxy and TLS — with deterministic work and separate, durable read/write database tests.</p>
+  </footer>
+
+  <div class="footer">
+    <span>utf-8 · text/html</span>
+    <span>click / tap a route</span>
+  </div>
+</main>
+</body>
+</html>

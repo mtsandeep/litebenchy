@@ -1,0 +1,20 @@
+# exclude from Docker build context
+.git
+.gitignore
+.dockerignore
+Dockerfile
+
+# build artifacts
+server
+server.exe
+server-linux
+*.test
+*.out
+
+# local DBs / logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log

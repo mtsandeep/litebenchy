@@ -1,0 +1,39 @@
+# litebenchy binary / build artifacts
+/litebenchy
+/litebenchy.exe
+/litebenchy.exe~
+/litebenchy-*
+*.test
+*.out
+
+# generated HTML reports (default --out results)
+results/
+**/results/
+
+# fixture build / runtime artifacts
+__pycache__/
+*.py[cod]
+node_modules/
+target/
+.venv/
+.pytest_cache/
+bench/apps/**/server
+bench/apps/**/server.exe
+
+# local databases / journals
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# logs / temp / editor swaps
+*.log
+*.tmp
+*.swp
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

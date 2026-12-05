@@ -1,0 +1,15 @@
+# Go fixture + SQLite — Table B
+services:
+  app:
+    image: ${BENCH_IMAGE:-litebenchy:go}
+    ports:
+      - "8080:8080"
+    environment:
+      DB_ENGINE: sqlite
+      DB_PATH: /data/bench.db
+      DB_POOL: "8"
+    volumes:
+      - bench-data:/data
+
+volumes:
+  bench-data:

@@ -1,0 +1,9 @@
+__pycache__
+*.pyc
+Dockerfile
+.dockerignore
+*.db
+*.db-shm
+*.db-wal
+*.log
+.venv

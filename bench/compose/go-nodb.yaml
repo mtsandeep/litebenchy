@@ -1,0 +1,8 @@
+# Go fixture, no DB — Table A (stack floor)
+services:
+  app:
+    image: ${BENCH_IMAGE:-litebenchy:go}
+    ports:
+      - "8080:8080"
+    environment:
+      DB_ENGINE: none

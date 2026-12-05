@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy — find the real request ceiling</title>
+<meta name="description" content="Single-binary load tests for a deployed web stack. Sweep concurrency, measure at-SLA capacity and break point, and generate a self-contained HTML report.">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<main class="page">
+  <header class="top">
+    <a class="wordmark" href="index.html">litebenchy</a>
+    <nav>
+      <a href="docs.html">Docs</a>
+      <a href="docs.html#benchmarks">Benchmarks</a>
+      <a href="https://github.com/mtsandeep/litebenchy">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <span class="kicker">single-binary load tests</span>
+    <h1>Find the <em>real</em> request ceiling.</h1>
+    <p class="lede">
+      Point litebenchy at a deployed URL. It sweeps concurrency, measures throughput and latency,
+      and writes one self-contained report — with your proxy, TLS and CDN in the path, not bypassed.
+    </p>
+    <div class="actions">
+      <a class="btn" href="https://github.com/mtsandeep/litebenchy/releases">Download ↓</a>
+      <a class="text-link" href="docs.html">Read the docs</a>
+      <a class="text-link" href="docs.html#benchmarks">Benchmarks →</a>
+    </div>
+  </section>
+
+  <section class="features">
+    <div>
+      <span class="k">At-SLA capacity</span>
+      <p>The highest throughput that still meets your p95 target, with failures under control.</p>
+    </div>
+    <div>
+      <span class="k">Break point</span>
+      <p>The first concurrency step that leaves the SLA or starts returning failures.</p>
+    </div>
+    <div>
+      <span class="k">Read + write</span>
+      <p>Measure point reads and durable inserts as separate cells, not one blended number.</p>
+    </div>
+  </section>
+
+  <section class="quick">
+    <div class="quick-head">
+      <span class="k">Quick start</span>
+      <span class="muted">prebuilt or source</span>
+    </div>
+    <div class="tabs">
+      <input type="radio" name="quickstart" id="qs-unix" checked>
+      <input type="radio" name="quickstart" id="qs-windows">
+      <input type="radio" name="quickstart" id="qs-source">
+
+      <div class="tab-labels" aria-label="Quick start options">
+        <label for="qs-unix">Linux / macOS</label>
+        <label for="qs-windows">Windows</label>
+        <label for="qs-source">Build from source</label>
+      </div>
+
+      <div class="tab-panels">
+        <div class="tab-unix">
+          <pre><code># download a release, then:
+./litebenchy \
+  --url https://app.example.com/hello \
+  --cell app:none \
+  --vus 10,25,50,100 \
+  --duration 10s --reps 3</code></pre>
+        </div>
+
+        <div class="tab-windows">
+          <pre><code># download a release, then:
+.\litebenchy.exe `
+  --url https://app.example.com/hello `
+  --cell app:none `
+  --vus 10,25,50,100 `
+  --duration 10s --reps 3</code></pre>
+        </div>
+
+        <div class="tab-source">
+          <pre><code>go build -o litebenchy ./cmd/litebenchy
+./litebenchy \
+  --url https://app.example.com/hello \
+  --cell app:none \
+  --vus 10,25,50,100 \
+  --duration 10s --reps 3</code></pre>
+        </div>
+      </div>
+    </div>
+    <p class="tab-note">Download releases from <a href="https://github.com/mtsandeep/litebenchy/releases">GitHub</a>. k6 is auto-detected next to the binary or on PATH; add <code>--k6</code> if needed.</p>
+  </section>
+
+  <footer class="foot">
+    <span>litebenchy</span>
+    <span><a href="docs.html">Docs</a> · <a href="docs.html#benchmarks">Benchmarks</a> · <a href="https://github.com/mtsandeep/litebenchy">GitHub</a></span>
+  </footer>
+</main>
+</body>
+</html>

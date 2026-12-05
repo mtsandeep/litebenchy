@@ -1,0 +1,6 @@
+server
+server.exe
+server-linux
+*.db
+*.db-shm
+*.db-wal

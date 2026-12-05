@@ -1,0 +1,6 @@
+Dockerfile
+.dockerignore
+*.db
+*.db-shm
+*.db-wal
+*.log

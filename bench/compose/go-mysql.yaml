@@ -1,0 +1,30 @@
+# Go fixture + MySQL — Table B
+services:
+  app:
+    image: ${BENCH_IMAGE:-litebenchy:go}
+    ports:
+      - "8080:8080"
+    environment:
+      DB_ENGINE: mysql
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_USER: bench
+      DB_PASS: bench
+      DB_NAME: bench
+      DB_POOL: "20"
+    depends_on:
+      - db
+
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: bench
+      MYSQL_USER: bench
+      MYSQL_PASSWORD: bench
+      MYSQL_ROOT_PASSWORD: benchroot
+    command:
+      - --innodb-buffer-pool-size=64M
+      - --innodb-redo-log-capacity=32M
+      - --innodb-flush-log-at-trx-commit=1
+      - --performance-schema=OFF
+      - --max-connections=100

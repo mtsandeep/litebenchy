@@ -1,0 +1,117 @@
+package report
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"litebenchy/internal/results"
+)
+
+//go:embed report.html
+var tmplText string
+
+type repSummary struct {
+	Rep     int
+	AtSLA   float64
+	Break   int
+	BestVUs int
+	BestRPS float64
+	BestP95 float64
+	Best    bool
+}
+
+type viewModel struct {
+	Rep        results.Report
+	AtSLA      float64
+	Break      int
+	MaxRPS     float64
+	BestRep    int
+	BestRepRPS float64
+	BestVUs    int
+	Reps       []repSummary
+	JSON       template.JS
+	RealThink  float64
+	EstUsers   int
+	EstLatency float64
+	EstVus     int
+}
+
+// Write renders the result to a self-contained HTML file and returns its path.
+func Write(outDir string, rep results.Report) (string, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return "", err
+	}
+	t, err := template.New("report").Funcs(template.FuncMap{
+		"f2": func(v float64) string { return fmt.Sprintf("%.2f", v) },
+		"f1": func(v float64) string { return fmt.Sprintf("%.1f", v) },
+	}).Parse(tmplText)
+	if err != nil {
+		return "", err
+	}
+
+	at, br := rep.Summary()
+	var maxRPS float64
+	bestRep, bestRepRPS := 0, -1.0
+	summaries := make([]repSummary, 0, len(rep.Runs))
+	for _, run := range rep.Runs {
+		for _, s := range run.Samples {
+			if s.RPS > maxRPS {
+				maxRPS = s.RPS
+			}
+		}
+		if run.AtSLARPS > bestRepRPS {
+			bestRepRPS, bestRep = run.AtSLARPS, run.Rep
+		}
+		bv, brps, bp95, _ := results.BestStep(run.Samples, rep.SLAms)
+		summaries = append(summaries, repSummary{
+			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs,
+			BestVUs: bv, BestRPS: brps, BestP95: bp95,
+		})
+	}
+	for i := range summaries {
+		summaries[i].Best = summaries[i].Rep == bestRep
+	}
+	bestVUs := 0
+	for _, s := range summaries {
+		if s.Rep == bestRep {
+			bestVUs = s.BestVUs
+			break
+		}
+	}
+	if bestRepRPS < 0 {
+		bestRepRPS = 0
+	}
+	estUsers, estLat, estVus := rep.EstimateUsers(rep.RealThinkSec)
+	jb, _ := json.Marshal(rep)
+
+	name := fmt.Sprintf("litebenchy-%s-%s.html", sanitize(rep.Cell), rep.GeneratedAt.Format("20060102-150405"))
+	path := filepath.Join(outDir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	vm := viewModel{
+		Rep: rep, AtSLA: at, Break: br, MaxRPS: maxRPS,
+		BestRep: bestRep, BestRepRPS: bestRepRPS, BestVUs: bestVUs, Reps: summaries,
+		JSON:      template.JS(jb),
+		RealThink: rep.RealThinkSec, EstUsers: estUsers, EstLatency: estLat, EstVus: estVus,
+	}
+	if err := t.Execute(f, vm); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func sanitize(s string) string {
+	if s == "" {
+		return "target"
+	}
+	return strings.NewReplacer(":", "-", "/", "-", " ", "-", "\\", "-").Replace(s)
+}

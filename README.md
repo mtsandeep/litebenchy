@@ -1,0 +1,244 @@
+# litebenchy
+
+A single-binary, interactive load-test runner for **any** VPS or deployed web stack. Point it at a URL, it sweeps concurrency (VUs), measures throughput/latency, captures a sample response per step, and writes a self-contained HTML report. Designed to run **as-deployed** (any reverse proxy/TLS/CDN in front is included) so you can compare stacks and boxes on equal footing.
+
+Docs and landing page: <https://litebenchy.e4dx.com>
+
+Source: <https://github.com/mtsandeep/litebenchy>
+
+Benchmark fixture images: <https://hub.docker.com/r/mtsandeep/litebenchy>
+
+- **TUI** for interactive runs, or **scriptable** with flags.
+- **HTML report**: at-SLA RPS, break point, per-rep best, charts, per-step samples, methodology, caveats, reproduce command.
+- **Auth**: static headers/cookies/basic, and a shared **pre-auth URL** session.
+- **Insights**: real-world concurrent-user estimate, configurable think time, configurable sample capture size.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `cmd/litebenchy/` | CLI / TUI entrypoint |
+| `internal/` | Runner, report renderer, TUI, config, results |
+| `bench/` | Benchmark fixture apps and reference composes |
+| `docs/` | Benchmark specification |
+| `landing/` | Public homepage and docs site |
+| `mocks/` | Static design previews (fixture page, report) |
+| `scripts/` | Compose generation and fixture-page sync helpers |
+
+---
+
+## Install
+
+Download a prebuilt binary from the [GitHub Releases page](https://github.com/mtsandeep/litebenchy/releases) — **no Go toolchain is needed**.
+
+`k6` is **not bundled**. litebenchy looks for it in this order:
+
+1. `--k6 /path/to/k6`
+2. `k6` / `k6.exe` next to the `litebenchy` binary
+3. `k6` in a `bin/` folder next to the binary
+4. `k6` on `PATH`
+
+If it is missing, the runner exits with the official download link:
+<https://github.com/grafana/k6/releases>.
+
+---
+
+## Build from source
+
+PowerShell:
+
+```powershell
+go build -o litebenchy.exe ./cmd/litebenchy
+```
+
+bash / zsh:
+
+```bash
+go build -o litebenchy ./cmd/litebenchy
+```
+
+---
+
+## Quick start
+
+### Interactive (TUI)
+
+PowerShell:
+
+```powershell
+.\litebenchy.exe
+```
+
+bash / zsh:
+
+```bash
+./litebenchy
+```
+
+k6 is auto-detected. Add `--k6 /path/to/k6` if it is somewhere unusual.
+
+Form fields: **Target URL**, **Run label** (e.g. `go:mysql`), **SLA p95 (ms)**, **Think (s)**, **VU steps**, **Sample cap (KB)**.
+`tab/↓` next · `shift+tab/↑` prev · `enter` run · `ctrl+c` quit.
+
+During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", and an elapsed clock. When done it prints the per-rep best table (winning rep highlighted) and the report path.
+
+### Non-interactive
+
+PowerShell:
+
+```powershell
+.\litebenchy.exe `
+  --url "https://app.example.com/api/items" `
+  --cell "go:mysql" `
+  --sla 1000 `
+  --think 0.2 `
+  --real-think 5 `
+  --sample-limit 16 `
+  --vus "10,25,50,100,200" `
+  --duration 10s `
+  --reps 3 `
+  --out results
+```
+
+bash / zsh:
+
+```bash
+./litebenchy \
+  --url "https://app.example.com/api/items" \
+  --cell "go:mysql" \
+  --sla 1000 \
+  --think 0.2 \
+  --real-think 5 \
+  --sample-limit 16 \
+  --vus "10,25,50,100,200" \
+  --duration 10s \
+  --reps 3 \
+  --out results
+```
+
+Prints:
+
+```
+cell=go:mysql  at-SLA(p95<=1000ms)=NN.NN rps  break=0 VUs
+report: results/litebenchy-go-mysql-YYYYMMDD-HHMMSS.html
+```
+
+---
+
+## Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--url` | — | Target URL. Supplying it (or `--yes`) runs non-interactively. |
+| `--cell` | `target` | Run label (e.g. `go:mysql`, `php:none`). Used only in the report title/filename. |
+| `--sla` | `1000` | Target **p95 in ms**. "At-SLA RPS" = best step whose p95 ≤ SLA and fail < 5%. |
+| `--think` | `0.2` | Think time (seconds) each VU sleeps between requests. |
+| `--real-think` | `5` | Assumed real-user think time (seconds) for the concurrent-users estimate. |
+| `--sample-limit` | `16` | Max response-body size in KB captured per step. `0` = full body (bigger HTML). |
+| `--vus` | `10,25,50,100,200` | Comma-separated VU steps. |
+| `--duration` | `10s` | Duration of each VU step. |
+| `--reps` | `3` | Repetitions of the whole sweep. |
+| `--out` | `results` | Output directory for HTML reports. |
+| `--k6` | auto | Path to k6. If omitted: next to litebenchy, then `bin/`, then `PATH`. |
+| `--yes` | `false` | Run without the TUI (requires `--url`). |
+| `--insecure` | `false` | Skip TLS verification (self-signed / private CA). |
+| `--host` | — | DNS override `host=ip`. Repeatable. For `*.localhost` or hosts without DNS. |
+| `--header` | — | Request header `Name: value`. Repeatable. `$ENV` is expanded. |
+| `--cookie` | — | Cookie `name=value`. Repeatable. `$ENV` is expanded. |
+| `--basic` | — | Basic auth `user:pass` (becomes `Authorization: Basic …`). |
+| `--pre-auth-url` | — | URL hit **once** in k6 `setup()`; its `Set-Cookie` is reused by all VUs. |
+| `--pre-auth-method` | `GET` | HTTP method for the pre-auth request. |
+| `--pre-auth-body` | — | Request body for the pre-auth request (e.g. a login form). |
+
+---
+
+## Authentication
+
+One shared session is established once and reused by every VU (this is a load test, not a functional test suite).
+
+The examples use bash/zsh. In PowerShell, use `.\litebenchy.exe` and
+`$env:VAR = "…"` instead of `export VAR="…"`.
+
+### Bearer token / API key
+
+```bash
+export API_TOKEN="…"    # keep secrets in the environment
+./litebenchy --url "https://api.example.com/items" \
+  --header 'Authorization: Bearer $API_TOKEN'
+```
+
+`--header 'X-API-Key: $API_KEY'` works the same way.
+
+### Basic auth
+
+```bash
+./litebenchy --url "https://api.example.com/items" --basic "user:pass"
+```
+
+### Static cookie
+
+```bash
+./litebenchy --url "https://app.example.com/" --cookie "session=abc123"
+```
+
+### Pre-auth URL (session / SSO / magic link)
+
+Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` and every VU reuses it.
+
+```bash
+# GET a magic link that sets a session cookie
+./litebenchy --url "https://app.example.com/dashboard" \
+  --pre-auth-url 'https://app.example.com/auth/magic?token=$MAGIC_TOKEN'
+
+# POST a login form (the response's Set-Cookie is reused)
+./litebenchy --url "https://app.example.com/dashboard" \
+  --pre-auth-url "https://app.example.com/login" \
+  --pre-auth-method POST \
+  --pre-auth-body 'user=me&pass=$APP_PASS'
+```
+
+### Secret hygiene
+
+- Prefer `$ENV_NAME` in header/cookie/body values; the runner expands them (`os.ExpandEnv`).
+- Secrets are **never** written to the report or the reproduce command — only **header/cookie names** and a **redacted** pre-auth URL (query stripped) are shown.
+
+> Planned (not yet): OAuth2 client-credentials token exchange, and CSRF-token form login (`--login-csrf-field`).
+
+---
+
+## Reading the report
+
+- **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`.
+- **Break point** — first VU step that leaves the SLA or shows failures.
+- **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
+- **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
+- **Sample per step** — an icon on each row opens a fixed, scrollable modal with the captured response body.
+- **Concurrent users** — `≈ RPS × (real think time + service time)` at the at-SLA point.
+- **Method / caveats / reproduce** — what was run and how to repeat it.
+
+### What the numbers mean (and don't)
+
+- This is a **single-endpoint, closed-loop** test: each VU sends one request, waits, then sleeps `--think`. RPS is throughput under that pattern, **not a user count**.
+- The target URL is hit **as-is**; any reverse proxy/CDN/TLS in front is included (the runner doesn't add or assume one).
+- Reads are **warm-cache**; SQLite is in-process while MySQL/Postgres are networked containers.
+- Real pages fan out to many endpoints/assets and arrive in bursts, so treat At-SLA RPS as a **capacity ceiling**, not a promise of X users.
+
+---
+
+## Output
+
+```
+results/
+  litebenchy-<cell>-<timestamp>.html
+```
+
+The report is self-contained (inline CSS/JS, no CDN) and has a **Print / Save PDF** button.
+
+---
+
+## How it works
+
+- Generates a k6 script with your VU steps, think time, and auth config.
+- `setup()` performs the pre-auth/login once; `default()` reuses the resulting cookies/headers for every VU.
+- Captures the first successful response per step (VU 1, iteration 0), base64-logged so it survives escaping, capped by `--sample-limit`.
+- Parses k6's summary export and computes at-SLA RPS / break point, then renders the HTML report.

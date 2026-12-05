@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy — {{.Rep.Cell}}</title>
+<style>
+  :root{
+    --bg:#0b0a09; --panel:#12100e; --panel2:#0d0c0a;
+    --line:#2a2620; --line-strong:#4a4137;
+    --fg:#f8f2e7; --muted:#b9ad9c; --faint:#8b8071;
+    --accent:#e0602f; --accent-soft:#f08a5d;
+    --good:#6fcf97; --warn:#d9a441; --bad:#e06a4f; --blue:#7fb2e5;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background-color:var(--bg);
+    background-image:
+      radial-gradient(1100px 520px at 50% -18%, #2a1409 0%, transparent 62%),
+      radial-gradient(#ffffff08 .7px, transparent .7px);
+    background-size:auto, 22px 22px;
+    color:var(--fg);
+    font:13px/1.6 var(--mono);
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px 16px;}
+  code{background:var(--panel2);padding:1px 6px;border-radius:3px;font-size:12px;color:var(--muted);}
+  a{color:var(--blue);text-decoration:none;border-bottom:1px solid transparent;}
+  a:hover{border-bottom-color:var(--blue);}
+  .hero{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;padding:34px 0 20px;margin-bottom:20px;border-bottom:1px solid var(--accent);}
+  .hero h1{font-family:var(--serif);font-size:clamp(32px,4vw,44px);font-weight:600;line-height:1.04;letter-spacing:-.025em;margin:0 0 8px;}
+  .hero h1 b{color:var(--blue);font-weight:600;}
+  .hero .target{color:var(--muted);font-size:12px;word-break:break-all;}
+  .print{border:1px solid var(--blue);background:transparent;color:var(--blue);border-radius:3px;padding:8px 12px;cursor:pointer;font:12px var(--mono);letter-spacing:.06em;text-transform:uppercase;}
+  .print:hover{background:var(--blue);color:var(--bg);}
+  .icon-btn{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--line-strong);color:var(--muted);border-radius:3px;padding:4px 8px;cursor:pointer;font:12px var(--mono);}
+  .icon-btn:hover{border-color:var(--blue);color:var(--blue);}
+  .sample-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);background:var(--panel2);font-size:12px;}
+  .muted{color:var(--muted);}
+  .badge{display:inline-block;border-radius:3px;padding:2px 8px;font-size:12px;font-weight:600;background:#101a24;color:var(--blue);border:1px solid #2e4b66;}
+  .modal{position:fixed;inset:0;display:none;z-index:100;}
+  .modal.open{display:flex;align-items:center;justify-content:center;}
+  .modal-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.72);}
+  .modal-box{position:relative;width:min(90vw,1100px);height:85vh;background:var(--panel);border:1px solid var(--line-strong);border-radius:4px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.6);}
+  .modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:12px;}
+  .modal-body{flex:1;overflow:auto;padding:14px 16px;background:var(--panel2);}
+  .modal-body pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--muted);}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 24px;margin:0 0 24px;padding:12px 16px;background:#171310;border:1px solid var(--line);border-radius:4px;font-size:12px;}
+  .meta span{color:#a99d8b;text-transform:uppercase;letter-spacing:.1em;}
+  .meta b{color:#d8cbb7;font-weight:500;}
+  .scoreboard{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1.88fr);gap:14px;margin-bottom:24px;}
+  .lead{position:relative;overflow:hidden;background:linear-gradient(135deg,rgba(111,207,151,.10),transparent 58%),var(--panel);border:1px solid var(--line);border-top:2px solid var(--good);border-radius:4px;padding:18px 20px 16px;}
+  .lead.warn{border-top-color:var(--warn);background:linear-gradient(135deg,rgba(217,164,65,.10),transparent 58%),var(--panel);}
+  .lead.bad{border-top-color:var(--bad);background:linear-gradient(135deg,rgba(224,106,79,.10),transparent 58%),var(--panel);}
+  .lead.warn .unit{color:var(--warn);} .lead.bad .unit{color:var(--bad);}
+  .lead::after{content:"";position:absolute;right:-56px;bottom:-74px;width:190px;height:190px;border:1px solid rgba(111,207,151,.18);border-radius:50%;pointer-events:none;}
+  .lead-top{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+  .kicker{color:var(--muted);font-size:12px;letter-spacing:.14em;text-transform:uppercase;}
+  .pill{display:inline-block;border:1px solid #2e5a3e;background:#102016;color:var(--good);border-radius:3px;padding:2px 8px;font-size:12px;letter-spacing:.04em;white-space:nowrap;}
+  .lead-value{display:flex;align-items:baseline;gap:8px;margin:12px 0 4px;}
+  .lead-value .num{font-family:var(--serif);font-size:clamp(48px,6vw,68px);line-height:.92;font-weight:600;letter-spacing:-.04em;color:var(--fg);}
+  .lead-value .unit{color:var(--good);font-size:12px;letter-spacing:.14em;text-transform:uppercase;}
+  .lead-meta{color:var(--muted);font-size:12px;}
+  .lead-note{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--faint);font-size:12px;max-width:44ch;}
+  .rail{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+  .stat{display:flex;flex-direction:column;justify-content:space-between;min-height:100px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:14px 16px;}
+  .stat .k{color:var(--muted);font-size:12px;letter-spacing:.12em;text-transform:uppercase;}
+  .stat .v{color:var(--fg);font-family:var(--serif);font-size:29px;font-weight:600;line-height:1.1;letter-spacing:-.02em;margin:6px 0 2px;}
+  .stat .v small{font-family:var(--mono);font-size:12px;font-weight:400;letter-spacing:0;color:var(--muted);}
+  .stat .s{color:var(--muted);font-size:12px;}
+  .stat.good .v{color:var(--good);} .stat.warn .v{color:var(--warn);} .stat.bad .v{color:var(--bad);}
+  .stat.good{border-top:2px solid var(--good);} .stat.warn{border-top:2px solid var(--warn);} .stat.bad{border-top:2px solid var(--bad);}
+  .good{color:var(--good);} .warn{color:var(--warn);} .bad{color:var(--bad);}
+  .note{background:var(--panel);border:1px solid var(--line);border-left:2px solid var(--blue);border-radius:4px;padding:16px 18px;margin:0 0 24px;}
+  .note h2{font-family:var(--serif);font-size:20px;font-weight:600;margin:0 0 8px;}
+  .note p{margin:0 0 8px;color:var(--muted);} .note p:last-child{margin-bottom:0;}
+  .note b{color:var(--fg);}
+  section{margin:0 0 30px;}
+  section > h2{font-family:var(--serif);font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 12px;display:flex;align-items:center;gap:10px;}
+  section > h2::before{content:"";width:18px;height:1px;background:var(--blue);display:inline-block;}
+  .charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .chart{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 14px 6px;}
+  .chart h3{font-size:12px;margin:0 0 2px;color:var(--faint);font-weight:400;text-transform:uppercase;letter-spacing:.1em;}
+  .chart canvas{width:100%;height:220px;display:block;}
+  .legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:6px 2px 14px;}
+  .legend i{display:inline-block;width:18px;height:3px;border-radius:1px;vertical-align:middle;margin-right:6px;}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden;}
+  th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;font-size:12px;}
+  th:first-child,td:first-child{text-align:left;}
+  thead th{color:var(--faint);font-weight:400;font-size:12px;text-transform:uppercase;letter-spacing:.08em;background:var(--panel2);}
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:#181310;}
+  tr.best{background:#102016;}
+  tr.best td{color:var(--fg);}
+  .star{color:var(--good);font-weight:700;}
+  .fail-bad{color:var(--bad);font-weight:600;} .fail-warn{color:var(--warn);} .ok{color:var(--good);}
+  details{background:var(--panel);border:1px solid var(--line);border-radius:4px;margin:0 0 12px;overflow:hidden;}
+  details > summary{padding:12px 16px;cursor:pointer;color:var(--muted);font-size:12px;list-style:none;}
+  details > summary::-webkit-details-marker{display:none;}
+  details > summary::before{content:"▸ ";color:var(--blue);}
+  details[open] > summary::before{content:"▾ ";}
+  details table{border:0;border-radius:0;border-top:1px solid var(--line);}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:16px 18px;}
+  .panel h3{margin:0 0 8px;font-family:var(--serif);font-size:18px;font-weight:600;}
+  .panel p,.panel li{color:var(--muted);margin:0 0 6px;font-size:12px;}
+  .panel ul{margin:0;padding-left:18px;}
+  .panel b{color:var(--fg);}
+  .kbd{background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:2px 7px;font-family:var(--mono);font-size:12px;}
+  pre{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:12px 14px;overflow:auto;font-size:12px;color:var(--muted);}
+  footer{margin-top:34px;color:var(--faint);font-size:12px;border-top:1px solid var(--line-strong);padding-top:14px;}
+  @media (max-width:820px){ .scoreboard{grid-template-columns:1fr} .charts,.cols{grid-template-columns:1fr} }
+  @media (max-width:520px){ .rail{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div>
+      <h1>litebenchy <b>{{.Rep.Cell}}</b></h1>
+      <div class="target">target → <code>{{.Rep.Target}}</code></div>
+    </div>
+    <button class="print" onclick="window.print()">Print / Save PDF</button>
+  </div>
+
+  <div class="meta">
+    <div><span>Generated</span> <b>{{.Rep.GeneratedAt.Format "2006-01-02 15:04:05"}}</b></div>
+    <div><span>Target SLA</span> <b>p95 ≤ {{.Rep.SLAms}} ms</b></div>
+    <div><span>Think time</span> <b>{{.Rep.ThinkSec}}s</b></div>
+    <div><span>Real-user think</span> <b>{{.RealThink}}s</b></div>
+    <div><span>Sample cap</span> <b>{{if .Rep.SampleLimit}}{{.Rep.SampleLimit}} KB{{else}}full{{end}}</b></div>
+    {{if .Rep.Method}}<div><span>Method</span> <b>{{.Rep.Method}}</b></div>{{end}}
+    {{if ne .Rep.AuthMode "none"}}<div><span>Auth</span> <b>{{.Rep.AuthMode}}</b></div>{{end}}
+    {{if .Rep.Insecure}}<div><span>TLS verify</span> <b>off</b></div>{{end}}
+    <div><span>Step</span> <b>{{.Rep.Duration}}</b></div>
+    <div><span>Reps</span> <b>{{.Rep.Reps}}</b></div>
+    <div><span>VU steps</span> <b>{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}</b></div>
+  </div>
+
+  <section class="scoreboard">
+    <div class="lead {{if ge .AtSLA 50.0}}good{{else if ge .AtSLA 10.0}}warn{{else}}bad{{end}}">
+      <div class="lead-top">
+        <span class="kicker">At-SLA capacity</span>
+        <span class="pill">p95 ≤ {{.Rep.SLAms}} ms</span>
+      </div>
+      <div class="lead-value"><span class="num">{{f2 .AtSLA}}</span><span class="unit">rps</span></div>
+      <div class="lead-meta">median of {{.Rep.Reps}} reps · {{if .BestVUs}}{{.BestVUs}} VUs held{{else}}no step held{{end}}</div>
+      <div class="lead-note">The highest step that still meets the SLA. This is the number to quote as usable capacity.</div>
+    </div>
+    <div class="rail">
+      <div class="stat {{if eq .Break 0}}good{{else}}warn{{end}}">
+        <span class="k">Break point</span>
+        <span class="v">{{if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
+        <span class="s">first step off-SLA / failing</span>
+      </div>
+      <div class="stat">
+        <span class="k">Peak RPS</span>
+        <span class="v">{{f2 .MaxRPS}}</span>
+        <span class="s">highest step, any latency</span>
+      </div>
+      <div class="stat good">
+        <span class="k">Best rep</span>
+        <span class="v">#{{.BestRep}} <small>· {{f2 .BestRepRPS}} rps</small></span>
+        <span class="s">at SLA</span>
+      </div>
+      <div class="stat">
+        <span class="k">Concurrent users</span>
+        <span class="v good">{{if .EstUsers}}≈ {{.EstUsers}}{{else}}—{{end}}</span>
+        <span class="s">{{.RealThink}}s think · vs {{.EstVus}} VUs tested</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="note">
+    <h2>What this means (read before quoting the number)</h2>
+    <p>This is a <b>single-endpoint, closed-loop</b> test: each VU sends one request to the target URL <b>as-is</b>, waits for the response, then sleeps <b>{{.Rep.ThinkSec}}s</b>. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".</p>
+    <p>Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code>{{if .EstUsers}} — for this run that's <b>≈ {{.EstUsers}} users</b> at a {{.RealThink}}s think time (service ~{{f1 .EstLatency}}ms), versus the {{.EstVus}} VUs tested{{end}}. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
+  </div>
+
+  <section>
+    <h2>Throughput &amp; latency</h2>
+    <div class="legend"><span><i style="background:var(--good)"></i>best rep</span><span><i style="background:var(--blue)"></i>other reps</span><span><i style="background:var(--warn)"></i>SLA</span></div>
+    <div class="charts">
+      <div class="chart"><h3>Requests / sec vs VUs</h3><canvas id="rpsChart"></canvas></div>
+      <div class="chart"><h3>p95 latency (ms) vs VUs</h3><canvas id="p95Chart"></canvas></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Per-rep best</h2>
+    <table>
+      <thead><tr><th>Rep</th><th>At-SLA RPS</th><th>Break</th><th>Best VUs</th><th>Best RPS</th><th>p95 @ best</th></tr></thead>
+      <tbody>
+        {{range .Reps}}
+        <tr class="{{if .Best}}best{{end}}">
+          <td>{{if .Best}}<span class="star">★</span> {{end}}{{.Rep}}</td>
+          <td>{{f2 .AtSLA}}</td>
+          <td>{{if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}</td>
+          <td>{{.BestVUs}}</td>
+          <td>{{f2 .BestRPS}}</td>
+          <td>{{f1 .BestP95}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Details</h2>
+    {{range $ri, $run := .Rep.Runs}}
+    <details {{if eq $run.Rep $.BestRep}}open{{end}}>
+      <summary>Rep {{$run.Rep}} · at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
+      {{$rep := $run.Rep}}
+      <table>
+        <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
+        <tbody>
+          {{range $run.Samples}}{{$vus := .VUs}}
+          <tr>
+            <td>{{.VUs}}</td><td>{{.Reqs}}</td><td>{{f2 .RPS}}</td>
+            <td>{{f1 .MedMs}}</td><td>{{f1 .P95Ms}}</td><td>{{f1 .P99Ms}}</td><td>{{f1 .MaxMs}}</td>
+            <td class="{{if ge .FailPct 5.0}}fail-bad{{else if gt .FailPct 0.0}}fail-warn{{else}}ok{{end}}">{{f2 .FailPct}}</td>
+            <td style="text-align:right">
+              {{with .Resp}}
+              <button class="icon-btn" onclick="openModal('sample-{{$rep}}-{{$vus}}')" title="View sample response" aria-label="View sample response">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>
+              {{else}}—{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </details>
+    {{end}}
+  </section>
+
+  {{range .Rep.Runs}}{{$rep := .Rep}}{{range .Samples}}{{$vus := .VUs}}{{with .Resp}}
+  <div class="modal" id="sample-{{$rep}}-{{$vus}}">
+    <div class="modal-backdrop" onclick="closeModal('sample-{{$rep}}-{{$vus}}')"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong>Rep {{$rep}} · {{$vus}} VUs · {{.Status}} · {{.ContentType}} · {{if .Truncated}}{{len .Body}} of {{.Bytes}} bytes{{else}}{{.Bytes}} bytes{{end}}</strong>
+        <button class="icon-btn" onclick="closeModal('sample-{{$rep}}-{{$vus}}')" aria-label="Close">✕ close</button>
+      </div>
+      <div class="modal-body"><pre>{{.Body}}</pre></div>
+    </div>
+  </div>
+  {{end}}{{end}}{{end}}
+
+  {{if ne .Rep.AuthMode "none"}}
+  <section>
+    <h2>Authentication</h2>
+    <div class="panel">
+      <p><b>Mode:</b> {{.Rep.AuthMode}}</p>
+      {{if .Rep.HeaderNames}}<p><b>Headers set:</b> {{range $i, $h := .Rep.HeaderNames}}{{if $i}}, {{end}}<code>{{$h}}</code>{{end}}</p>{{end}}
+      {{if .Rep.CookieNames}}<p><b>Cookies set:</b> {{range $i, $c := .Rep.CookieNames}}{{if $i}}, {{end}}<code>{{$c}}</code>{{end}}</p>{{end}}
+      {{if .Rep.PreAuthURL}}<p><b>Pre-auth URL:</b> <code>{{.Rep.PreAuthURL}}</code></p>{{end}}
+      <p style="color:var(--muted);font-size:12px;margin:8px 0 0">Values are never written to the report — only names are shown.</p>
+    </div>
+  </section>
+  {{end}}
+
+  <section class="cols">
+    <div class="panel">
+      <h3>Method</h3>
+      <ul>
+        <li><b>Closed-loop</b>: each VU sends one request, waits, then sleeps <b>{{.Rep.ThinkSec}}s</b>.</li>
+        <li><b>Single endpoint</b>, cache-busted per request (<code>?_t=…</code> + <code>Cache-Control: no-cache</code>).</li>
+        <li><b>As deployed</b> — the target URL is hit as-is; any reverse proxy, CDN, or TLS terminator in front is part of the measurement.</li>
+        <li><b>Stepped VUs</b>: [{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}], <b>{{.Rep.Duration}}</b>/step, <b>{{.Rep.Reps}}</b> reps.</li>
+        <li><b>At-SLA</b> = best step whose p95 ≤ {{.Rep.SLAms}}ms and fail &lt; 5%.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>What this does <i>not</i> measure</h3>
+      <ul>
+        <li>Multi-request page loads (JS/CSS/asset fan-out).</li>
+        <li>Bursty / diurnal traffic — this is steady state.</li>
+        <li>Auth, sessions, or writes (unless the endpoint does them).</li>
+        <li>Cold cache / cold DB — reads are warm.</li>
+        <li>SQLite is in-process; MySQL/Postgres are networked containers.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>Metrics</h2>
+    <div class="panel">
+      <ul>
+        <li><b>RPS</b> — requests per second reported by k6 for the step (requests ÷ step duration, not an instantaneous peak).</li>
+        <li><b>med / p95 / p99</b> — full request→response latency percentiles.</li>
+        <li><b>fail %</b> — HTTP non-2xx/3xx rate.</li>
+        <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ {{.Rep.SLAms}}ms.</li>
+        <li><b>Break</b> — the first VU step that leaves the SLA or shows failures (headroom).</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>Reproduce</h2>
+    <pre>litebenchy --url "{{.Rep.Target}}" --cell "{{.Rep.Cell}}" --method {{.Rep.Method}} --sla {{.Rep.SLAms}} --think {{.Rep.ThinkSec}} --real-think {{.RealThink}} --sample-limit {{.Rep.SampleLimit}} --vus "{{range $i, $v := .Rep.VUs}}{{if $i}},{{end}}{{$v}}{{end}}" --duration {{.Rep.Duration}} --reps {{.Rep.Reps}}</pre>
+  </section>
+
+  <footer>
+    Generated by <b>litebenchy</b> · {{.Rep.GeneratedAt.Format "2006-01-02 15:04:05"}} · RPS is a step average, not a peak. · <a href="https://litebenchy.e4dx.com" target="_blank" rel="noreferrer">docs ↗</a>
+  </footer>
+</div>
+
+<script>
+const REPORT = {{.JSON}};
+const BEST = {{.BestRep}};
+const SLA = {{.Rep.SLAms}};
+
+function openModal(id){var m=document.getElementById(id); if(m){m.classList.add('open');}}
+function closeModal(id){var m=document.getElementById(id); if(m){m.classList.remove('open');}}
+document.addEventListener('keydown',function(e){if(e.key==='Escape'){document.querySelectorAll('.modal.open').forEach(function(m){m.classList.remove('open');});}});
+
+function draw(id, metric, withSla) {
+  const c = document.getElementById(id);
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth || 400, H = 220;
+  c.width = W * dpr; c.height = H * dpr;
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const vus = [...new Set(REPORT.runs.flatMap(r => r.samples.map(s => s.vus)))].sort((a, b) => a - b);
+  let maxY = 0;
+  REPORT.runs.forEach(r => r.samples.forEach(s => { maxY = Math.max(maxY, s[metric]); }));
+  if (withSla) maxY = Math.max(maxY, SLA * 1.2);
+  maxY = maxY || 1;
+
+  const padL = 54, padR = 14, padT = 14, padB = 28;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const xFor = i => vus.length === 1 ? padL + pw / 2 : padL + (i / (vus.length - 1)) * pw;
+  const yFor = v => padT + ph - (Math.min(v, maxY) / maxY) * ph;
+
+  ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';
+  ctx.strokeStyle = '#2a2620'; ctx.fillStyle = '#8b8071';
+  for (let k = 0; k <= 4; k++) {
+    const v = maxY * k / 4, y = yFor(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    ctx.fillText(v >= 100 ? v.toFixed(0) : v.toFixed(1), 6, y + 4);
+  }
+  vus.forEach((v, i) => ctx.fillText(String(v), xFor(i) - 6, H - 9));
+
+  if (withSla) {
+    const y = yFor(SLA);
+    ctx.strokeStyle = '#d9a441'; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#d9a441'; ctx.fillText('SLA ' + SLA + 'ms', padL + pw - 74, y - 5);
+  }
+
+  REPORT.runs.forEach(r => {
+    const isBest = r.rep === BEST;
+    ctx.strokeStyle = isBest ? '#6fcf97' : '#7fb2e5';
+    ctx.lineWidth = isBest ? 2.5 : 1.2;
+    ctx.globalAlpha = isBest ? 1 : 0.55;
+    ctx.beginPath();
+    r.samples.forEach((s, i) => {
+      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    r.samples.forEach(s => {
+      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      ctx.fillStyle = isBest ? '#6fcf97' : '#7fb2e5';
+      ctx.beginPath(); ctx.arc(x, y, isBest ? 3 : 2, 0, Math.PI * 2); ctx.fill();
+    });
+  });
+}
+
+function render() { draw('rpsChart', 'rps', false); draw('p95Chart', 'p95_ms', true); }
+window.addEventListener('resize', render);
+document.addEventListener('DOMContentLoaded', render);
+</script>
+</body>
+</html>
