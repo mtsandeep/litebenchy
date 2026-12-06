@@ -9,6 +9,9 @@
 # generated HTML reports (default --out results)
 results/
 **/results/
+# ...but keep the Go source package that shares the name
+!internal/results/
+!internal/results/**
 
 # fixture build / runtime artifacts
 __pycache__/
