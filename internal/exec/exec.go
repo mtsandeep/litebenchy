@@ -101,6 +101,20 @@ func cfgFor(plan Plan, label, targetURL, method, body string, t Target) config.C
 	}
 }
 
+func cellPhases(c suite.Cell) []suite.Phase {
+	if len(c.Phases) > 0 {
+		return c.Phases
+	}
+	return []suite.Phase{{Mode: c.Mode, Path: c.Path, Method: c.Method}}
+}
+
+func phaseLabel(c suite.Cell, p suite.Phase) string {
+	if len(c.Phases) > 0 && p.Mode != "" {
+		return c.Label + ":" + p.Mode
+	}
+	return c.Label
+}
+
 // Run executes a plan sequentially. Cell failures are returned as results; only
 // setup errors (client/meta) stop the whole plan.
 func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) {
@@ -196,25 +210,39 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			continue
 		}
 
-		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "warm", Message: "warming the test path"})
-		warmup(ctx, base, cell, plan.Insecure)
+		for _, phase := range cellPhases(cell) {
+			plabel := phaseLabel(cell, phase)
+			warmMsg, runMsg := "warming the test path", "starting measured run"
+			if len(cell.Phases) > 0 {
+				warmMsg = "warming the " + phase.Mode + " path"
+				runMsg = "starting " + phase.Mode + " run"
+			}
+			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "warm", Message: warmMsg})
+			warmup(ctx, base, suite.Cell{Mode: phase.Mode, Path: phase.Path, Method: phase.Method}, plan.Insecure)
 
-		targetURL := joinURL(base, cell.Path)
-		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "run", Message: "starting measured run"})
-		cfg := cfgFor(plan, label, targetURL, cell.Method, "", Target{})
-		rep, runErr := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
-			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "run", Sample: ev.Sample})
-		})
-		res := Result{Cell: label, Report: rep, Err: runErr}
-		if runErr == nil {
-			path, werr := report.Write(plan.OutDir, rep)
-			res.ReportPath, res.Err = path, werr
+			targetURL := joinURL(base, phase.Path)
+			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Message: runMsg})
+			cfg := cfgFor(plan, plabel, targetURL, phase.Method, "", Target{})
+			rep, runErr := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
+				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Sample: ev.Sample})
+			})
+			res := Result{Cell: plabel, Report: rep, Err: runErr}
+			if runErr == nil {
+				path, werr := report.Write(plan.OutDir, rep)
+				res.ReportPath, res.Err = path, werr
+			}
+			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: stageForResult(res), ReportPath: res.ReportPath, Err: res.Err})
+			out = append(out, res)
+
+			if ctx.Err() != nil {
+				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "delete", Message: "removing project + volumes"})
+				cleanup(client, projectID)
+				return out, ctx.Err()
+			}
 		}
-		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: stageForResult(res), ReportPath: res.ReportPath, Err: res.Err})
 
 		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "delete", Message: "removing project + volumes"})
 		cleanup(client, projectID)
-		out = append(out, res)
 	}
 	return out, nil
 }

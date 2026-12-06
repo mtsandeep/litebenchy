@@ -167,6 +167,16 @@ func TestWizardScreensRender(t *testing.T) {
 			want: "Which suite?",
 		},
 		{
+			name: "custom suite",
+			setup: func(m *Model) {
+				m.path = "litebin"
+				m.screen = scrCustomSuite
+				m.initCustomSuite()
+				m.setupScreen()
+			},
+			want: "SUMMARY",
+		},
+		{
 			name: "profile",
 			setup: func(m *Model) {
 				m.path = "litebin"
@@ -227,6 +237,89 @@ func TestWizardScreensRender(t *testing.T) {
 				t.Fatalf("screen missing %q:\n%s", tc.want, got)
 			}
 		})
+	}
+}
+
+func TestCustomSuiteBuildAndCounts(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.initCustomSuite()
+
+	deployments, runs := m.customCounts()
+	if deployments != 35 || runs != 35 {
+		t.Fatalf("separate custom counts = %d deployments / %d runs", deployments, runs)
+	}
+	m.customCombine = true
+	deployments, runs = m.customCounts()
+	if deployments != 20 || runs != 35 {
+		t.Fatalf("combined custom counts = %d deployments / %d runs", deployments, runs)
+	}
+
+	m.customStacks = map[string]bool{"go": true}
+	m.customDBs = map[string]bool{"sqlite": true}
+	m.customModes = map[string]bool{"read": true, "write": true}
+	m.customHello = false
+	m.customCombine = false
+	m.screen = scrCustomSuite
+
+	next, _ := m.buildCustomSuite()
+	got := next.(Model)
+	if len(got.cells) != 2 {
+		t.Fatalf("separate custom cells = %d, want 2", len(got.cells))
+	}
+
+	m.customCombine = true
+	next, _ = m.buildCustomSuite()
+	got = next.(Model)
+	if len(got.cells) != 1 || len(got.cells[0].Phases) != 2 {
+		t.Fatalf("combined custom cells = %+v", got.cells)
+	}
+	if got.cells[0].ProjectID() != "bench-go-sqlite" {
+		t.Fatalf("combined custom project = %q", got.cells[0].ProjectID())
+	}
+}
+
+func TestCombinedSuiteSelection(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.screen = scrSuite
+	m.setupScreen()
+	m.cursor = 4
+
+	next, _ := m.choose()
+	got := next.(Model)
+	if len(got.cells) != 20 {
+		t.Fatalf("combined cells = %d, want 20 deployments", len(got.cells))
+	}
+	runs := 0
+	for _, c := range got.cells {
+		runs += c.Runs()
+	}
+	if runs != 35 {
+		t.Fatalf("combined runs = %d, want 35", runs)
+	}
+	if got.suiteLabel != "All stacks × all DBs (combined)" {
+		t.Fatalf("suite label = %q", got.suiteLabel)
+	}
+}
+
+func TestReviewShowsCombinedCounts(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.server = "https://bench.example.com"
+	m.suiteLabel = "All stacks × all DBs (combined)"
+	m.who = litebin.Whoami{Kind: "token", Scope: ptrString("admin")}
+	m.plan = exec.Plan{
+		Mode: exec.ModeSuite, Cells: suite.CombinedAllStacksAllDBs(),
+		Profile: suite.Profiles()[1], OutDir: "results", Cleanup: true,
+	}
+	m.screen = scrReview
+
+	out := m.View()
+	for _, want := range []string{"20 deployments", "35 runs", "long run"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("combined review missing %q:\n%s", want, out)
+		}
 	}
 }
 

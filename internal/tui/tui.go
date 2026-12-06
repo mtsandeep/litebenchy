@@ -41,6 +41,7 @@ const (
 	scrProjects
 	scrProjectPath
 	scrSuite
+	scrCustomSuite
 	scrProfile
 	scrCustomProfile
 	scrReview
@@ -73,6 +74,12 @@ type pairingDoneMsg struct {
 }
 
 type pairingFailedMsg struct{ err error }
+
+type customItem struct {
+	group string
+	key   string
+	label string
+}
 
 // advDraft holds the optional request options shown by the URL form toggle.
 type advDraft struct {
@@ -156,6 +163,12 @@ type Model struct {
 	suiteLabel string
 	profile    suite.Profile
 	plan       exec.Plan
+
+	customStacks  map[string]bool
+	customDBs     map[string]bool
+	customModes   map[string]bool
+	customCombine bool
+	customHello   bool
 
 	events       chan tea.Msg
 	cancel       context.CancelFunc
@@ -300,6 +313,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.pairingStart.UserCode != "" {
 					openBrowser(m.pairingStart.ApprovalURL(m.pairingServer))
 				}
+			}
+		case scrCustomSuite:
+			items := m.customItems()
+			switch key {
+			case "up", "k":
+				if m.cursor > 0 {
+					m.cursor--
+				}
+			case "down", "j":
+				if m.cursor < len(items)-1 {
+					m.cursor++
+				}
+			case " ":
+				if len(items) > 0 {
+					m.toggleCustomItem(items[m.cursor])
+				}
+			case "a":
+				m.selectAllCustom()
+			case "enter":
+				return m.buildCustomSuite()
+			case "esc":
+				m.back()
 			}
 		case scrReview:
 			switch key {
@@ -494,11 +529,11 @@ func (m *Model) steps() ([]string, int) {
 		})
 	case "litebin":
 		return []string{"Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrSuite: 1, scrCustomSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
 		})
 	case "fresh":
 		return []string{"Install", "Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrSuite: 2, scrCustomSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
 		})
 	default:
 		return []string{"Start"}, 0
@@ -520,6 +555,8 @@ func (m Model) footerHints() string {
 		return "↑↓ move   enter select   d remove last   esc back   ctrl+c quit"
 	case scrProjects:
 		return "↑↓ move   space toggle   enter continue   esc back   ctrl+c quit"
+	case scrCustomSuite:
+		return "↑↓ move   space toggle   a select all   enter build plan   esc back"
 	case scrPairing:
 		return "enter open approval page   esc cancel   ctrl+c cancel"
 	case scrURL:
@@ -639,6 +676,8 @@ func (m *Model) setupScreen() {
 			{Title: "Table B — DB reads + writes", Desc: "Go × SQLite / MySQL / Postgres, read and write", Tag: "6 cells"},
 			{Title: "All A + B", Desc: "Stacks plus database reads and writes", Tag: "11 cells"},
 			{Title: "All stacks × all DBs", Desc: "Every stack against every database, read + write", Tag: "35 cells"},
+			{Title: "All stacks × all DBs — combined", Desc: "One deployment per stack × DB; read then write in the same container", Tag: "20 deploys · 35 runs"},
+			{Title: "Custom matrix", Desc: "Pick exactly which stacks, databases, and modes to run", Tag: "build your own"},
 		}
 	case scrProfile:
 		profs := suite.Profiles()
@@ -893,6 +932,156 @@ func splitKV(s, sep string) []string {
 	return out
 }
 
+func (m *Model) initCustomSuite() {
+	if m.customStacks != nil {
+		return
+	}
+	m.customStacks = map[string]bool{}
+	m.customDBs = map[string]bool{}
+	m.customModes = map[string]bool{}
+	for _, s := range suite.Stacks {
+		m.customStacks[s] = true
+	}
+	for _, d := range suite.DBs {
+		m.customDBs[d] = true
+	}
+	for _, mode := range suite.Modes {
+		m.customModes[mode] = true
+	}
+	m.customHello = true
+	m.customCombine = false
+}
+
+func (m *Model) customItems() []customItem {
+	items := make([]customItem, 0, len(suite.Stacks)+len(suite.DBs)+len(suite.Modes)+2)
+	for _, s := range suite.Stacks {
+		items = append(items, customItem{group: "STACKS", key: s, label: s})
+	}
+	for _, d := range suite.DBs {
+		items = append(items, customItem{group: "DATABASES", key: d, label: d})
+	}
+	for _, mode := range suite.Modes {
+		items = append(items, customItem{group: "MODES", key: mode, label: mode})
+	}
+	items = append(items,
+		customItem{group: "OPTIONS", key: "combine", label: "Combine read+write in one deployment"},
+		customItem{group: "OPTIONS", key: "hello", label: "Include no-database /hello cells"},
+	)
+	return items
+}
+
+func (m *Model) customSelected(it customItem) bool {
+	switch it.group {
+	case "STACKS":
+		return m.customStacks[it.key]
+	case "DATABASES":
+		return m.customDBs[it.key]
+	case "MODES":
+		return m.customModes[it.key]
+	case "OPTIONS":
+		if it.key == "combine" {
+			return m.customCombine
+		}
+		return m.customHello
+	}
+	return false
+}
+
+func (m *Model) toggleCustomItem(it customItem) {
+	m.initCustomSuite()
+	switch it.group {
+	case "STACKS":
+		m.customStacks[it.key] = !m.customStacks[it.key]
+	case "DATABASES":
+		m.customDBs[it.key] = !m.customDBs[it.key]
+	case "MODES":
+		m.customModes[it.key] = !m.customModes[it.key]
+	case "OPTIONS":
+		if it.key == "combine" {
+			m.customCombine = !m.customCombine
+		} else {
+			m.customHello = !m.customHello
+		}
+	}
+	m.err = ""
+}
+
+func (m *Model) selectAllCustom() {
+	m.initCustomSuite()
+	for _, s := range suite.Stacks {
+		m.customStacks[s] = true
+	}
+	for _, d := range suite.DBs {
+		m.customDBs[d] = true
+	}
+	for _, mode := range suite.Modes {
+		m.customModes[mode] = true
+	}
+	m.customHello = true
+	m.err = ""
+}
+
+func countSelected(all []string, selected map[string]bool) int {
+	n := 0
+	for _, v := range all {
+		if selected[v] {
+			n++
+		}
+	}
+	return n
+}
+
+func selectedInOrder(all []string, selected map[string]bool) []string {
+	out := make([]string, 0, len(all))
+	for _, v := range all {
+		if selected[v] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (m Model) customCounts() (deployments, runs int) {
+	stacks := countSelected(suite.Stacks, m.customStacks)
+	dbs := countSelected(suite.DBs, m.customDBs)
+	modes := countSelected(suite.Modes, m.customModes)
+	dbRuns := stacks * dbs * modes
+	dbDeploy := dbRuns
+	if m.customCombine {
+		dbDeploy = stacks * dbs
+	}
+	if modes == 0 {
+		dbDeploy = 0
+	}
+	hello := 0
+	if m.customHello {
+		hello = stacks
+	}
+	return dbDeploy + hello, dbRuns + hello
+}
+
+func (m Model) buildCustomSuite() (tea.Model, tea.Cmd) {
+	stacks := selectedInOrder(suite.Stacks, m.customStacks)
+	dbs := selectedInOrder(suite.DBs, m.customDBs)
+	modes := selectedInOrder(suite.Modes, m.customModes)
+	if len(stacks) == 0 {
+		m.err = "select at least one stack"
+		return m, nil
+	}
+	cells := suite.Custom(stacks, dbs, modes, m.customHello, m.customCombine)
+	if len(cells) == 0 {
+		m.err = "select at least one database + mode, or include /hello cells"
+		return m, nil
+	}
+	m.cells = cells
+	m.suiteLabel = "Custom matrix"
+	if m.customCombine {
+		m.suiteLabel += " (combined)"
+	}
+	m.goTo(scrProfile)
+	return m, nil
+}
+
 func (m Model) choose() (tea.Model, tea.Cmd) {
 	switch m.screen {
 	case scrWelcome:
@@ -960,6 +1149,13 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 		case 3:
 			m.cells = suite.AllStacksAllDBs()
 			m.suiteLabel = "All stacks × all DBs"
+		case 4:
+			m.cells = suite.CombinedAllStacksAllDBs()
+			m.suiteLabel = "All stacks × all DBs (combined)"
+		case 5:
+			m.initCustomSuite()
+			m.goTo(scrCustomSuite)
+			return m, nil
 		}
 		m.goTo(scrProfile)
 	case scrProfile:

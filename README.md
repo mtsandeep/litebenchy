@@ -82,10 +82,10 @@ The wizard has three starting points:
 | Mode | What it does |
 |---|---|
 | **Existing URL** | Benchmark one or more URLs one after another. Enter just the URL and a label (blank defaults to the URL host); method, body, and auth are under **Advanced request options**. |
-| **LiteBin server** | Enter the server URL, then choose **Pair this machine** or **Paste an admin token**. Run the fixture suite (Table A, Table B, or every stack × DB) or benchmark projects already deployed on that server. |
+| **LiteBin server** | Enter the server URL, then choose **Pair this machine** or **Paste an admin token**. Run the fixture suite (Table A, Table B, every stack × DB, a combined read+write matrix, or a custom stack/DB/mode selection) or benchmark projects already deployed on that server. |
 | **Fresh VPS** | Shows the non-interactive LiteBin install command with `--create-admin`, asks for the server URL, then offers the same pairing/token choice. Approve with admin scope in the browser; the token arrives automatically. |
 
-Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
+Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. The combined suite deploys once per stack × database, measures read first and then write against the same container, and writes a report for each phase. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
 
 Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
 

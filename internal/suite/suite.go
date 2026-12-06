@@ -14,6 +14,9 @@ var Stacks = []string{"go", "rust", "node", "python", "php"}
 // DBs are the database engines used by the benchmark.
 var DBs = []string{"sqlite", "mysql", "postgres"}
 
+// Modes are the database workloads the fixture apps expose.
+var Modes = []string{"read", "write"}
+
 // Profile is a reusable load-test profile.
 type Profile struct {
 	Name        string
@@ -35,15 +38,32 @@ func Profiles() []Profile {
 	}
 }
 
-// Cell is one benchmark cell.
+// Phase is one measured workload inside a deployment.
+type Phase struct {
+	Mode   string // read, write
+	Path   string
+	Method string
+}
+
+// Cell is one benchmark cell. A combined cell deploys once and runs every
+// phase against the same container.
 type Cell struct {
 	Stack  string
 	DB     string
-	Mode   string // hello, read, write
+	Mode   string // hello, read, write; empty for a combined cell
 	Label  string
 	Image  string
 	Path   string
 	Method string
+	Phases []Phase
+}
+
+// Runs is the number of measured workloads this cell produces.
+func (c Cell) Runs() int {
+	if len(c.Phases) > 0 {
+		return len(c.Phases)
+	}
+	return 1
 }
 
 func imageFor(stack string) string { return ImageRepo + ":" + stack }
@@ -75,6 +95,56 @@ func methodFor(mode string) string {
 	return "GET"
 }
 
+// newCombinedDB deploys one container per stack × database and measures read
+// and write against it in sequence.
+func newCombinedDB(stack, db string) Cell {
+	return Cell{
+		Stack: stack, DB: db,
+		Label: stack + ":" + db, Image: imageFor(stack),
+		Phases: []Phase{newPhase("read"), newPhase("write")},
+	}
+}
+
+func newPhase(mode string) Phase {
+	path := "/db?id={id}"
+	if mode == "write" {
+		path = "/write"
+	}
+	return Phase{Mode: mode, Path: path, Method: methodFor(mode)}
+}
+
+// Custom builds a matrix from the selected stacks, databases, and modes.
+// hello adds one no-database cell per stack. combine runs every selected mode
+// in one deployment per stack × database; otherwise each mode gets its own.
+func Custom(stacks, dbs, modes []string, hello, combine bool) []Cell {
+	out := make([]Cell, 0)
+	for _, stack := range stacks {
+		if hello {
+			out = append(out, newNoDB(stack))
+		}
+		for _, db := range dbs {
+			if combine {
+				if len(modes) == 0 {
+					continue
+				}
+				phases := make([]Phase, 0, len(modes))
+				for _, mode := range modes {
+					phases = append(phases, newPhase(mode))
+				}
+				out = append(out, Cell{
+					Stack: stack, DB: db, Label: stack + ":" + db,
+					Image: imageFor(stack), Phases: phases,
+				})
+				continue
+			}
+			for _, mode := range modes {
+				out = append(out, newDB(stack, db, mode))
+			}
+		}
+	}
+	return out
+}
+
 // TableA is all stacks with no database.
 func TableA() []Cell {
 	out := make([]Cell, 0, len(Stacks))
@@ -101,6 +171,20 @@ func All() []Cell {
 	return out
 }
 
+// CombinedAllStacksAllDBs is every stack with no DB plus one deployment per
+// stack × DB, each measuring read and write in the same container. It keeps
+// the same 35 measurements as AllStacksAllDBs with 20 deployments.
+func CombinedAllStacksAllDBs() []Cell {
+	out := make([]Cell, 0, len(Stacks)*(1+len(DBs)))
+	for _, s := range Stacks {
+		out = append(out, newNoDB(s))
+		for _, db := range DBs {
+			out = append(out, newCombinedDB(s, db))
+		}
+	}
+	return out
+}
+
 // AllStacksAllDBs is every stack with no DB plus every stack × DB × read/write.
 func AllStacksAllDBs() []Cell {
 	out := make([]Cell, 0, len(Stacks)*(1+len(DBs)*2))
@@ -108,23 +192,6 @@ func AllStacksAllDBs() []Cell {
 		out = append(out, newNoDB(s))
 		for _, db := range DBs {
 			out = append(out, newDB(s, db, "read"), newDB(s, db, "write"))
-		}
-	}
-	return out
-}
-
-// Custom builds cells for the selected stacks, databases, and modes. When
-// hello is true it includes one no-database cell per stack.
-func Custom(stacks, dbs, modes []string, hello bool) []Cell {
-	out := make([]Cell, 0, len(stacks)*(len(dbs)*len(modes)+1))
-	for _, s := range stacks {
-		if hello {
-			out = append(out, newNoDB(s))
-		}
-		for _, db := range dbs {
-			for _, mode := range modes {
-				out = append(out, newDB(s, db, mode))
-			}
 		}
 	}
 	return out
@@ -162,7 +229,9 @@ func Compose(c Cell) string {
 	b.WriteString("services:\n")
 	b.WriteString("  app:\n")
 	b.WriteString("    image: " + c.Image + "\n")
-	b.WriteString("    expose:\n")
+	// LiteBin ignores Compose `expose:` for routing; container-only `ports:`
+	// is what registers the public port and lets the waker mark the cell ready.
+	b.WriteString("    ports:\n")
 	b.WriteString("      - \"8080\"\n")
 	b.WriteString("    labels:\n")
 	b.WriteString("      litebin.public: \"true\"\n")
@@ -182,7 +251,7 @@ func Compose(c Cell) string {
 		b.WriteString("      DB_POOL: \"20\"\n")
 		b.WriteString("    depends_on:\n")
 		b.WriteString("      db:\n")
-		b.WriteString("        condition: service_started\n")
+		b.WriteString("        condition: service_healthy\n")
 	}
 
 	if c.DB == "mysql" {
@@ -199,6 +268,12 @@ func Compose(c Cell) string {
 		b.WriteString("      - --innodb-flush-log-at-trx-commit=1\n")
 		b.WriteString("      - --performance-schema=OFF\n")
 		b.WriteString("      - --max-connections=100\n")
+		b.WriteString("    healthcheck:\n")
+		b.WriteString("      test: [\"CMD-SHELL\", \"mysqladmin ping -h 127.0.0.1 -ubench -pbench --silent\"]\n")
+		b.WriteString("      interval: 2s\n")
+		b.WriteString("      timeout: 3s\n")
+		b.WriteString("      retries: 30\n")
+		b.WriteString("      start_period: 10s\n")
 	}
 	if c.DB == "postgres" {
 		b.WriteString("\n  db:\n")
@@ -218,6 +293,12 @@ func Compose(c Cell) string {
 		b.WriteString("      - fsync=on\n")
 		b.WriteString("      - -c\n")
 		b.WriteString("      - max_wal_size=256MB\n")
+		b.WriteString("    healthcheck:\n")
+		b.WriteString("      test: [\"CMD-SHELL\", \"pg_isready -U bench -d bench\"]\n")
+		b.WriteString("      interval: 2s\n")
+		b.WriteString("      timeout: 3s\n")
+		b.WriteString("      retries: 30\n")
+		b.WriteString("      start_period: 5s\n")
 	}
 
 	if c.DB == "sqlite" {

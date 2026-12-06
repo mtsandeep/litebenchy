@@ -109,6 +109,22 @@ def compute_work() -> dict:
     }
 
 
+async def close_db() -> None:
+    global pg_pool, my_pool, sqlite_q
+    if pg_pool is not None:
+        await pg_pool.close()
+        pg_pool = None
+    if my_pool is not None:
+        my_pool.close()
+        await my_pool.wait_closed()
+        my_pool = None
+    if sqlite_q is not None:
+        while not sqlite_q.empty():
+            conn = sqlite_q.get_nowait()
+            await conn.close()
+        sqlite_q = None
+
+
 async def init_db() -> None:
     global pg_pool, my_pool, sqlite_q, query_by_id
     if ENGINE == "postgres":
@@ -260,15 +276,21 @@ async def app(scope, receive, send):
             msg = await receive()
             if msg["type"] == "lifespan.startup":
                 if ENGINE != "none":
+                    ready = False
                     for _ in range(60):
                         try:
                             await init_db()
                             await seed()
                             print(f"seeded {ROWS} rows (engine={ENGINE})", flush=True)
+                            ready = True
                             break
                         except Exception as e:  # noqa: BLE001
                             print(f"db not ready ({ENGINE}): {e}", file=sys.stderr, flush=True)
+                            await close_db()
                             await asyncio.sleep(1)
+                    if not ready:
+                        print("db init failed; refusing to start", file=sys.stderr, flush=True)
+                        raise RuntimeError("db init failed")
                 await send({"type": "lifespan.startup.complete"})
             elif msg["type"] == "lifespan.shutdown":
                 await send({"type": "lifespan.shutdown.complete"})

@@ -34,6 +34,8 @@ func (m Model) viewScreen(width int) string {
 		return m.viewProjectPath(width)
 	case scrSuite:
 		return m.viewSuite(width)
+	case scrCustomSuite:
+		return m.viewCustomSuite(width)
 	case scrProfile:
 		return m.viewProfile(width)
 	case scrCustomProfile:
@@ -210,6 +212,58 @@ func (m Model) viewSuite(width int) string {
 		renderChoices(m.choices, m.cursor, width), width)
 }
 
+func (m Model) viewCustomSuite(width int) string {
+	items := m.customItems()
+	var b strings.Builder
+	last := ""
+	idx := 0
+	for _, it := range items {
+		if it.group != last {
+			if last != "" {
+				b.WriteString("\n")
+			}
+			b.WriteString(labelStyle.Render(it.group) + "\n")
+			last = it.group
+		}
+		focused := idx == m.cursor
+		b.WriteString(renderCheckRow(it.label, m.customSelected(it), focused, width))
+		b.WriteString("\n")
+		idx++
+	}
+	deployments, runs := m.customCounts()
+	b.WriteString("\n" + labelStyle.Render("SUMMARY") + "  " +
+		badge("info", fmt.Sprintf("%d deployments · %d runs", deployments, runs)))
+	if m.err != "" {
+		b.WriteString("\n\n" + badStyle.Render("✕ "+m.err))
+	}
+	return renderCard("Custom matrix",
+		"Space toggles each row; a selects all; enter builds the plan.",
+		b.String(), width)
+}
+
+func renderCheckRow(label string, on, focused bool, width int) string {
+	inner := width - 6
+	if inner < 10 {
+		inner = 10
+	}
+	marker := "  "
+	if focused {
+		marker = "▸ "
+	}
+	box := "[ ]"
+	if on {
+		box = "[x]"
+	}
+	ls := wordmarkStyle
+	if focused {
+		ls = accentStyle.Bold(true)
+		box = accentStyle.Bold(true).Render(box)
+	} else {
+		box = mutedStyle.Render(box)
+	}
+	return rowStyle.Width(inner).Render(marker + box + " " + ls.Render(label))
+}
+
 func (m Model) viewProfile(width int) string {
 	return renderCard("Load profile",
 		"Choose the VU sweep and duration used for every cell.",
@@ -247,7 +301,16 @@ func (m Model) viewReview(width int) string {
 				wordmarkStyle.Render(fit(t.Label, 18)) + "  " + dimStyle.Render(t.Method) + "\n")
 		}
 	} else {
-		left.WriteString(wordmarkStyle.Render(fmt.Sprintf("%d", len(plan.Cells))) + " cells · one at a time\n")
+		runs := 0
+		for _, c := range plan.Cells {
+			runs += c.Runs()
+		}
+		if runs != len(plan.Cells) {
+			left.WriteString(wordmarkStyle.Render(fmt.Sprintf("%d", len(plan.Cells))) +
+				fmt.Sprintf(" deployments · %d runs · one at a time\n", runs))
+		} else {
+			left.WriteString(wordmarkStyle.Render(fmt.Sprintf("%d", len(plan.Cells))) + " cells · one at a time\n")
+		}
 	}
 	left.WriteString("\n" + labelStyle.Render("PROFILE") + "\n")
 	left.WriteString(wordmarkStyle.Render(plan.Profile.Name) + "  " +
@@ -273,8 +336,14 @@ func (m Model) viewReview(width int) string {
 
 	cols := joinColumns(left.String(), right.String(), 4)
 	body := cols
-	if plan.Mode == exec.ModeSuite && len(plan.Cells) > 20 {
-		body += "\n\n" + badge("warn", "long run — one cell at a time")
+	if plan.Mode == exec.ModeSuite {
+		runs := 0
+		for _, c := range plan.Cells {
+			runs += c.Runs()
+		}
+		if runs > 20 {
+			body += "\n\n" + badge("warn", "long run - one deployment at a time")
+		}
 	}
 	if strings.Contains(m.meta.Domain, "sslip.io") {
 		body += "\n" + badge("warn", "sslip tryout — TLS may fail; use a real domain for reliable HTTPS")
