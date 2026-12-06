@@ -37,6 +37,11 @@ jobs:
           # only on version tags. Each stack gets two names for the same
           # digest: the floating `go` tag and the pinned `go-v0.1.0` tag.
           images: ${{ secrets.DOCKERHUB_USERNAME }}/litebenchy
+          # `type=ref,event=tag` makes metadata-action emit an implicit
+          # `latest` tag (flavor `latest=auto`), and all five matrix jobs
+          # push it — the last job to finish wins. Disable it explicitly.
+          flavor: |
+            latest=false
           tags: |
             type=raw,value=${{ matrix.stack }}
             type=ref,event=tag,prefix=${{ matrix.stack }}-
