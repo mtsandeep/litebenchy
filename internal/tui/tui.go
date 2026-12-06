@@ -3,6 +3,10 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/url"
+	osexec "os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -13,27 +17,81 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"litebenchy/internal/config"
-	"litebenchy/internal/report"
-	"litebenchy/internal/results"
+	"litebenchy/internal/exec"
+	"litebenchy/internal/litebin"
 	"litebenchy/internal/runner"
+	"litebenchy/internal/suite"
 )
 
-type state int
+type screen int
+
+// urlToggleIndex is the focus index of the advanced-options toggle on scrURL.
+const urlToggleIndex = 2
 
 const (
-	stForm state = iota
-	stRunning
-	stDone
-	stError
+	scrWelcome screen = iota
+	scrURL
+	scrQueue
+	scrConnect
+	scrConnectMode
+	scrToken
+	scrFresh
+	scrPairing
+	scrWhat
+	scrProjects
+	scrProjectPath
+	scrSuite
+	scrProfile
+	scrCustomProfile
+	scrReview
+	scrRunning
+	scrResults
 )
 
-type runDoneMsg struct {
-	path   string
-	report results.Report
-	err    error
+type validatedMsg struct {
+	meta litebin.Meta
+	who  litebin.Whoami
+	err  error
 }
 
-type progressMsg struct{ ev runner.Event }
+type projectsMsg struct {
+	meta     litebin.Meta
+	projects []litebin.Project
+	err      error
+}
+
+type pairingStartedMsg struct {
+	server string
+	start  litebin.PairingStart
+}
+
+type pairingPollMsg struct{ status string }
+
+type pairingDoneMsg struct {
+	token string
+	scope string
+}
+
+type pairingFailedMsg struct{ err error }
+
+// advDraft holds the optional request options shown by the URL form toggle.
+type advDraft struct {
+	Method        string
+	Body          string
+	Headers       string
+	Cookies       string
+	Basic         string
+	PreAuthURL    string
+	PreAuthMethod string
+	PreAuthBody   string
+	Hosts         string
+}
+
+type runEventMsg struct{ ev exec.Event }
+type runDoneMsg struct {
+	results []exec.Result
+	err     error
+}
 
 type tickMsg time.Time
 
@@ -53,342 +111,642 @@ func readNext(ch chan tea.Msg) tea.Cmd {
 
 type Model struct {
 	cfg    config.Config
-	inputs []textinput.Model
-	focus  int
-	state  state
-	spin   spinner.Model
-	path   string
-	err    error
+	width  int
+	height int
 
-	events     chan tea.Msg
-	samples    []runner.Event
-	current    runner.Event
-	stepIndex  int
-	totalSteps int
-	startTime  time.Time
-	now        time.Time
-	rep        results.Report
+	screen  screen
+	history []screen
+	path    string // url, litebin, fresh
+
+	inputs      []textinput.Model
+	inputLabels []string
+	focus       int
+	choices     []choice
+	cursor      int
+
+	err     string
+	busy    bool
+	spin    spinner.Model
+	running bool
+
+	server string
+	token  string
+	meta   litebin.Meta
+	who    litebin.Whoami
+
+	pairing       bool
+	pairCancel    context.CancelFunc
+	pairEvents    chan tea.Msg
+	pairingServer string
+	pairingStart  litebin.PairingStart
+	pairingStatus string
+
+	urlDraft    string
+	labelDraft  string
+	urlAdvanced bool
+	urlAdv      advDraft
+	targets     []exec.Target
+
+	projects      []litebin.Project
+	selected      map[string]bool
+	projectPath   string
+	projectMethod string
+
+	cells      []suite.Cell
+	suiteLabel string
+	profile    suite.Profile
+	plan       exec.Plan
+
+	events       chan tea.Msg
+	cancel       context.CancelFunc
+	startTime    time.Time
+	now          time.Time
+	current      exec.Event
+	samples      []runner.Event
+	results      []exec.Result
+	resultCursor int
+	runErr       error
 }
 
 func New(cfg config.Config) Model {
-	url := textinput.New()
-	url.Placeholder = "https://go-mysql.example.com/ping"
-	url.CharLimit = 300
-	url.Width = 64
-
-	cell := textinput.New()
-	cell.Placeholder = "go:mysql"
-	cell.CharLimit = 64
-	cell.Width = 40
-
-	sla := textinput.New()
-	sla.SetValue(strconv.Itoa(cfg.SLAms))
-	sla.CharLimit = 6
-	sla.Width = 10
-
-	think := textinput.New()
-	think.SetValue(strconv.FormatFloat(cfg.Think, 'g', -1, 64))
-	think.CharLimit = 8
-	think.Width = 10
-
-	vus := textinput.New()
-	vus.SetValue(joinInts(cfg.VUs))
-	vus.CharLimit = 64
-	vus.Width = 40
-
-	sampleLimit := textinput.New()
-	sampleLimit.SetValue(strconv.Itoa(cfg.SampleLimit))
-	sampleLimit.CharLimit = 10
-	sampleLimit.Width = 12
-
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
+	sp.Style = lipgloss.NewStyle().Foreground(copper)
 
-	inputs := []textinput.Model{url, cell, sla, think, vus, sampleLimit}
-	inputs[0].Focus()
-
-	return Model{cfg: cfg, inputs: inputs, focus: 0, spin: sp, now: time.Now()}
+	m := Model{
+		cfg: cfg, width: 100, height: 30,
+		spin: sp, now: time.Now(),
+		urlAdv:   advDraft{Method: "GET", PreAuthMethod: "GET"},
+		selected: map[string]bool{}, projectPath: "/", projectMethod: "GET",
+	}
+	m.setupScreen()
+	return m
 }
 
 func (m Model) Init() tea.Cmd { return textinput.Blink }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.setInputWidths()
+		return m, nil
+
 	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
+		key := msg.String()
+		if key == "ctrl+c" {
+			if m.pairing {
+				m.cancelPairing()
+				m.back()
+				return m, nil
+			}
+			if m.running && m.cancel != nil {
+				m.cancel()
+				m.err = "aborting — cleaning up the current cell…"
+				return m, nil
+			}
 			return m, tea.Quit
 		}
-		switch m.state {
-		case stForm:
-			switch msg.String() {
+		switch m.screen {
+		case scrWelcome, scrWhat, scrSuite, scrProfile, scrQueue, scrConnectMode:
+			switch key {
+			case "up", "k":
+				if m.cursor > 0 {
+					m.cursor--
+				}
+			case "down", "j":
+				if m.cursor < len(m.choices)-1 {
+					m.cursor++
+				}
+			case "enter":
+				return m.choose()
+			case "d", "x":
+				if m.screen == scrQueue {
+					return m.removeLastTarget()
+				}
+			case "esc":
+				if m.screen != scrWelcome {
+					m.back()
+				}
+			}
+		case scrProjects:
+			switch key {
+			case "up", "k":
+				if m.cursor > 0 {
+					m.cursor--
+				}
+			case "down", "j":
+				if m.cursor < len(m.choices)-1 {
+					m.cursor++
+				}
+			case " ", "space":
+				return m.toggleProject()
+			case "enter":
+				return m.submitProjects()
+			case "esc":
+				m.back()
+			}
+		case scrURL, scrConnect, scrToken, scrFresh, scrProjectPath, scrCustomProfile:
+			// With advanced options collapsed, Enter on the label submits; use
+			// Tab/Down to reach the toggle.
+			if m.screen == scrURL && !m.urlAdvanced && key == "enter" && m.focus == 1 {
+				return m.submitForm()
+			}
+			if m.screen == scrURL && len(m.inputs) > urlToggleIndex && m.focus == urlToggleIndex {
+				switch key {
+				case " ", "left", "right":
+					return m.toggleURLAdvanced()
+				case "enter":
+					if m.urlAdvanced {
+						return m.submitForm()
+					}
+					return m.toggleURLAdvanced()
+				case "tab", "down":
+					m.focus = (m.focus + 1) % len(m.inputs)
+					m.applyFocus()
+					return m, nil
+				case "shift+tab", "up":
+					m.focus = (m.focus - 1 + len(m.inputs)) % len(m.inputs)
+					m.applyFocus()
+					return m, nil
+				case "esc":
+					m.back()
+				}
+				return m, nil
+			}
+			switch key {
 			case "tab", "down", "enter":
-				if msg.String() == "enter" && m.focus == len(m.inputs)-1 {
-					return m.start()
+				if key == "enter" && m.focus == len(m.inputs)-1 {
+					return m.submitForm()
 				}
 				m.focus = (m.focus + 1) % len(m.inputs)
 				m.applyFocus()
-				return m, nil
 			case "shift+tab", "up":
 				m.focus = (m.focus - 1 + len(m.inputs)) % len(m.inputs)
 				m.applyFocus()
-				return m, nil
+			case "esc":
+				m.back()
+			default:
+				var cmd tea.Cmd
+				m.inputs[m.focus], cmd = m.inputs[m.focus].Update(msg)
+				return m, cmd
 			}
-			var cmd tea.Cmd
-			m.inputs[m.focus], cmd = m.inputs[m.focus].Update(msg)
-			return m, cmd
-		case stDone, stError:
-			if msg.String() == "enter" || msg.String() == "q" || msg.String() == "esc" {
+		case scrPairing:
+			switch key {
+			case "esc":
+				m.cancelPairing()
+				m.back()
+			case "enter":
+				if m.pairingStart.UserCode != "" {
+					openBrowser(m.pairingStart.ApprovalURL(m.pairingServer))
+				}
+			}
+		case scrReview:
+			switch key {
+			case "enter":
+				return m.startPlan()
+			case "esc":
+				m.back()
+			}
+		case scrRunning:
+			// ctrl+c is handled above; ignore other keys while the plan runs.
+		case scrResults:
+			switch key {
+			case "up", "k":
+				if m.resultCursor > 0 {
+					m.resultCursor--
+					m.err = ""
+				}
+			case "down", "j":
+				if m.resultCursor < len(m.results)-1 {
+					m.resultCursor++
+					m.err = ""
+				}
+			case "enter", "o":
+				return m.openSelectedReport()
+			case "n":
+				return m.newRun()
+			case "q", "esc":
 				return m, tea.Quit
 			}
-			return m, nil
 		}
 		return m, nil
 
-	case progressMsg:
-		if msg.ev.Phase == "start" {
-			m.current = msg.ev
-		} else {
-			m.samples = append(m.samples, msg.ev)
-			m.stepIndex++
-			m.current = msg.ev
-		}
-		return m, readNext(m.events)
-
 	case tickMsg:
-		if m.state == stRunning {
+		if m.running {
 			m.now = time.Time(msg)
 			return m, tickCmd()
 		}
 		return m, nil
 
 	case spinner.TickMsg:
-		if m.state == stRunning {
+		if m.busy || m.running || m.pairing {
 			var cmd tea.Cmd
 			m.spin, cmd = m.spin.Update(msg)
 			return m, cmd
 		}
 		return m, nil
 
-	case runDoneMsg:
-		m.rep = msg.report
+	case validatedMsg:
+		m.busy = false
 		if msg.err != nil {
-			m.err = msg.err
-			m.state = stError
+			m.err = msg.err.Error()
 			return m, nil
 		}
-		m.path = msg.path
-		m.state = stDone
+		m.meta, m.who = msg.meta, msg.who
+		m.err = ""
+		wasAuth := m.screen == scrPairing || m.screen == scrToken
+		m.goTo(scrWhat)
+		if wasAuth {
+			m.history = []screen{scrWelcome}
+		}
+		return m, nil
+
+	case projectsMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = "could not load projects: " + msg.err.Error()
+			m.setupScreen()
+			return m, nil
+		}
+		if msg.meta.Domain != "" {
+			m.meta = msg.meta
+		}
+		m.projects = msg.projects
+		m.err = ""
+		m.cursor = 0
+		m.setupScreen()
+		if len(msg.projects) == 0 {
+			m.err = "this server has no projects yet"
+		}
+		return m, nil
+
+	case pairingStartedMsg:
+		m.pairingServer = msg.server
+		m.pairingStart = msg.start
+		m.pairingStatus = "waiting for approval"
+		openBrowser(msg.start.ApprovalURL(msg.server))
+		return m, readNext(m.pairEvents)
+
+	case pairingPollMsg:
+		m.pairingStatus = msg.status
+		return m, readNext(m.pairEvents)
+
+	case pairingDoneMsg:
+		m.pairing = false
+		m.pairCancel = nil
+		m.token = msg.token
+		m.pairingStatus = "approved"
+		m.busy = true
+		return m, tea.Batch(m.spin.Tick, validateCmd(m.server, m.token, m.cfg.Insecure))
+
+	case pairingFailedMsg:
+		m.pairing = false
+		m.pairCancel = nil
+		m.busy = false
+		m.err = msg.err.Error()
+		return m, nil
+
+	case runEventMsg:
+		m.current = msg.ev
+		if msg.ev.Sample != nil {
+			m.samples = append(m.samples, runner.Event{Sample: msg.ev.Sample})
+		}
+		return m, readNext(m.events)
+
+	case runDoneMsg:
+		m.running = false
+		m.cancel = nil
+		m.results = msg.results
+		m.resultCursor = 0
+		for i, r := range msg.results {
+			if r.Err == nil && r.ReportPath != "" {
+				m.resultCursor = i
+				break
+			}
+		}
+		m.runErr = msg.err
+		m.err = ""
+		m.screen = scrResults
 		return m, nil
 	}
 	return m, nil
 }
 
 func (m Model) View() string {
-	switch m.state {
-	case stRunning:
-		return m.viewRunning()
-	case stDone:
-		return m.viewDone()
-	case stError:
-		return m.viewError()
+	width := m.width
+	if width <= 0 {
+		width = 100
 	}
+	if width < 48 {
+		return "\n  terminal too narrow\n\n  resize to at least 48 columns\n"
+	}
+	steps, active := m.steps()
+	header := renderHeader(width, m.modeLabel(), m.headerDetail())
+	rail := renderSteps(steps, active, width)
+	body := m.viewScreen(width)
+	footer := renderFooter(m.footerHints(), width)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		header,
+		"",
+		rail,
+		"",
+		body,
+		"",
+		footer,
+	)
+}
 
-	labels := []string{"Target URL", "Run label", "SLA p95 (ms)", "Think (s)", "VU steps", "Sample cap (KB)"}
-	var b strings.Builder
-	b.WriteString("\n  litebenchy — one cell, through the proxy\n\n")
-	for i, in := range m.inputs {
-		marker := "  "
-		if i == m.focus {
-			marker = "▸ "
+func (m *Model) modeLabel() string {
+	switch m.path {
+	case "url":
+		return "existing URL"
+	case "project":
+		return "LiteBin project"
+	case "litebin":
+		return "LiteBin server"
+	case "fresh":
+		return "fresh VPS"
+	default:
+		return ""
+	}
+}
+
+func (m *Model) headerDetail() string {
+	if m.server != "" {
+		return m.server
+	}
+	if len(m.targets) > 0 {
+		return fit(m.targets[0].URL, 46)
+	}
+	return ""
+}
+
+func (m *Model) steps() ([]string, int) {
+	switch m.path {
+	case "url":
+		return []string{"Target", "Queue", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrURL: 0, scrQueue: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+		})
+	case "project":
+		return []string{"Connect", "Project", "Target", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrProjects: 1, scrURL: 2, scrProjectPath: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+		})
+	case "litebin":
+		return []string{"Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+		})
+	case "fresh":
+		return []string{"Install", "Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+		})
+	default:
+		return []string{"Start"}, 0
+	}
+}
+
+func screenStep(s screen, steps map[screen]int) int {
+	if v, ok := steps[s]; ok {
+		return v
+	}
+	return 0
+}
+
+func (m Model) footerHints() string {
+	switch m.screen {
+	case scrWelcome, scrWhat, scrSuite, scrProfile, scrConnectMode:
+		return "↑↓ move   enter select   esc back   ctrl+c quit"
+	case scrQueue:
+		return "↑↓ move   enter select   d remove last   esc back   ctrl+c quit"
+	case scrProjects:
+		return "↑↓ move   space toggle   enter continue   esc back   ctrl+c quit"
+	case scrPairing:
+		return "enter open approval page   esc cancel   ctrl+c cancel"
+	case scrURL:
+		return "tab next   space toggles advanced   enter continue   esc back   ctrl+c quit"
+	case scrConnect, scrToken, scrFresh, scrProjectPath, scrCustomProfile:
+		return "tab next   shift+tab prev   enter continue   esc back   ctrl+c quit"
+	case scrReview:
+		return "enter run plan   esc back   ctrl+c quit"
+	case scrRunning:
+		return "ctrl+c abort + cleanup"
+	case scrResults:
+		return "↑↓ select   enter/o open report   n new run   q quit"
+	default:
+		return "ctrl+c quit"
+	}
+}
+
+func (m *Model) goTo(s screen) {
+	if m.screen != s {
+		m.history = append(m.history, m.screen)
+	}
+	m.screen = s
+	m.err = ""
+	m.cursor = 0
+	m.setupScreen()
+}
+
+// goToReplace moves to s without stacking duplicate hops when the user loops
+// through the same screen (for example, adding several URL targets).
+func (m *Model) goToReplace(s screen) {
+	if n := len(m.history); n > 0 && m.history[n-1] == s {
+		m.history = m.history[:n-1]
+	} else if m.screen != s {
+		m.history = append(m.history, m.screen)
+	}
+	m.screen = s
+	m.err = ""
+	m.cursor = 0
+	m.setupScreen()
+}
+
+func (m *Model) back() {
+	if len(m.history) == 0 {
+		return
+	}
+	m.screen = m.history[len(m.history)-1]
+	m.history = m.history[:len(m.history)-1]
+	m.err = ""
+	m.cursor = 0
+	m.setupScreen()
+}
+
+func (m *Model) newRun() (tea.Model, tea.Cmd) {
+	cfg := m.cfg
+	*m = New(cfg)
+	return m, textinput.Blink
+}
+
+func (m *Model) setupScreen() {
+	m.inputs, m.inputLabels, m.focus = nil, nil, 0
+	m.choices, m.cursor = nil, 0
+	switch m.screen {
+	case scrWelcome:
+		m.choices = []choice{
+			{Title: "Existing URL", Desc: "I already have an app behind a URL"},
+			{Title: "LiteBin server", Desc: "Deploy the benchmark fixtures, or use existing projects"},
+			{Title: "Fresh VPS", Desc: "Install LiteBin first, then run the suite"},
 		}
-		b.WriteString(fmt.Sprintf("  %s%-16s %s\n", marker, labels[i], in.View()))
-	}
-	b.WriteString("\n  tab/↓ next · shift+tab/↑ prev · enter run · ctrl+c quit\n")
-	return b.String()
-}
-
-func (m Model) viewRunning() string {
-	elapsed := m.now.Sub(m.startTime).Round(time.Second)
-
-	var b strings.Builder
-	b.WriteString("\n  ")
-	b.WriteString(m.spin.View())
-	b.WriteString(" litebenchy — ")
-	b.WriteString(m.cfg.Cell)
-	b.WriteString("\n\n")
-
-	cur := ""
-	if m.current.VUs > 0 {
-		phase := "running"
-		if m.current.Phase == "start" {
-			phase = "running"
+	case scrURL:
+		labels := []string{"Target URL", "Run label", "Advanced request options (space toggles)"}
+		values := []string{m.urlDraft, m.labelDraft, toggleText(m.urlAdvanced)}
+		if m.urlAdvanced {
+			labels = append(labels,
+				"HTTP method", "Request body", "Headers", "Cookies",
+				"Basic auth", "Pre-auth URL", "Pre-auth method", "Pre-auth body", "Host overrides")
+			values = append(values,
+				m.urlAdv.Method, m.urlAdv.Body, m.urlAdv.Headers, m.urlAdv.Cookies,
+				m.urlAdv.Basic, m.urlAdv.PreAuthURL, m.urlAdv.PreAuthMethod, m.urlAdv.PreAuthBody, m.urlAdv.Hosts)
 		}
-		cur = fmt.Sprintf("%s %d VUs · rep %d/%d", phase, m.current.VUs, m.current.Rep, m.current.Reps)
+		m.setForm(labels, values, -1)
+	case scrQueue:
+		if len(m.targets) > 0 {
+			m.choices = append(m.choices, choice{Title: fmt.Sprintf("Continue with %d target(s)", len(m.targets)), Desc: "Choose a load profile next"})
+		}
+		m.choices = append(m.choices, choice{Title: "Add another target", Desc: "Queue another URL; targets run one after another"})
+
+	case scrConnect:
+		m.setForm([]string{"LiteBin server URL"}, []string{m.server}, -1)
+	case scrConnectMode:
+		m.choices = []choice{
+			{Title: "Pair this machine", Desc: "Open the browser, approve this client, and pick the token scope"},
+			{Title: "Paste an admin token", Desc: "Use a token you already created in the dashboard"},
+		}
+	case scrToken:
+		m.setForm([]string{"Admin token"}, []string{m.token}, 0)
+	case scrFresh:
+		m.setForm([]string{"LiteBin server URL"}, []string{m.server}, -1)
+	case scrWhat:
+		m.choices = []choice{
+			{Title: "Benchmark suite", Desc: "Deploy the fixture images, run the cells, delete each one"},
+			{Title: "Existing LiteBin projects", Desc: "Benchmark apps already deployed on this server"},
+		}
+	case scrProjects:
+		m.buildProjectChoices()
+	case scrProjectPath:
+		if m.projectPath == "" {
+			m.projectPath = "/"
+		}
+		if m.projectMethod == "" {
+			m.projectMethod = "GET"
+		}
+		m.setForm([]string{"Path on the project", "Method"},
+			[]string{m.projectPath, m.projectMethod}, -1)
+	case scrSuite:
+		m.choices = []choice{
+			{Title: "Table A — stacks only", Desc: "5 cells, no database", Tag: "5 cells"},
+			{Title: "Table B — DB reads + writes", Desc: "Go × SQLite / MySQL / Postgres, read and write", Tag: "6 cells"},
+			{Title: "All A + B", Desc: "Stacks plus database reads and writes", Tag: "11 cells"},
+			{Title: "All stacks × all DBs", Desc: "Every stack against every database, read + write", Tag: "35 cells"},
+		}
+	case scrProfile:
+		profs := suite.Profiles()
+		for _, p := range profs {
+			m.choices = append(m.choices, choice{
+				Title: p.Name,
+				Desc:  fmt.Sprintf("%s VUs · %s · %d rep(s) · p95 ≤ %dms", ints(p.VUs), p.Duration, p.Reps, p.SLAms),
+			})
+		}
+		m.choices = append(m.choices, choice{Title: "Custom", Desc: "Choose SLA, VUs, duration, reps, and sample cap"})
+		if m.profile.Name == "" {
+			m.cursor = 1
+		}
+	case scrCustomProfile:
+		m.setForm([]string{"SLA p95 (ms)", "Think (s)", "VU steps", "Duration", "Reps", "Sample cap (KB)"},
+			[]string{
+				strconv.Itoa(m.profile.SLAms),
+				fmt.Sprintf("%g", m.profile.Think),
+				ints(m.profile.VUs),
+				m.profile.Duration,
+				strconv.Itoa(m.profile.Reps),
+				strconv.Itoa(m.profile.SampleLimit),
+			}, -1)
 	}
-	b.WriteString(fmt.Sprintf("  %-34s steps %d/%d · elapsed %s\n\n", cur, m.stepIndex, m.totalSteps, elapsed))
-	b.WriteString(renderSamples(m.samples, m.cfg.SLAms, 14))
-	b.WriteString("\n  ")
-	b.WriteString(liveBest(m.samples, m.cfg.SLAms))
-	b.WriteString("\n  ctrl+c to abort\n")
-	return b.String()
+	m.setInputWidths()
 }
 
-func (m Model) viewDone() string {
-	var b strings.Builder
-	b.WriteString("\n  ✅ done\n\n")
-	b.WriteString(renderSummary(m.rep))
-	if m.path != "" {
-		b.WriteString("\n  report: " + m.path + "\n")
+func (m *Model) setForm(labels, values []string, passwordIndex int) {
+	m.inputLabels = labels
+	m.inputs = make([]textinput.Model, len(labels))
+	for i, label := range labels {
+		ti := textinput.New()
+		ti.Placeholder = placeholderFor(label)
+		ti.CharLimit = 300
+		ti.Width = 64
+		ti.Prompt = "› "
+		ti.PromptStyle = lipgloss.NewStyle().Foreground(copper)
+		ti.TextStyle = lipgloss.NewStyle().Foreground(ink)
+		ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(faint)
+		ti.Cursor.Style = lipgloss.NewStyle().Foreground(copper)
+		if i < len(values) {
+			ti.SetValue(values[i])
+		}
+		if i == passwordIndex {
+			ti.EchoMode = textinput.EchoPassword
+			ti.EchoCharacter = '•'
+		}
+		m.inputs[i] = ti
 	}
-	b.WriteString(fmt.Sprintf("\n  real-world: single-endpoint ceiling at %gs think time, not a user count.\n", m.rep.ThinkSec))
-	if estUsers, estLat, estVus := m.rep.EstimateUsers(m.rep.RealThinkSec); estUsers > 0 {
-		b.WriteString(fmt.Sprintf("  ≈ %d concurrent users at %gs think (service ~%.0fms), vs %d VUs tested.\n", estUsers, m.rep.RealThinkSec, estLat, estVus))
-		b.WriteString("  users ≈ RPS × (real think + latency); only if real traffic hits the same endpoint/latency.\n")
-	}
-	b.WriteString("\n  Enter/q to quit\n")
-	return b.String()
+	m.focus = 0
+	m.applyFocus()
+	m.setInputWidths()
 }
 
-func (m Model) viewError() string {
-	var b strings.Builder
-	b.WriteString("\n  ❌ failed: " + m.err.Error() + "\n\n")
-	if len(m.rep.Runs) > 0 {
-		b.WriteString(renderSummary(m.rep))
-		b.WriteString("\n")
+func placeholderFor(label string) string {
+	l := strings.ToLower(label)
+	switch {
+	case strings.Contains(l, "server url"):
+		return "https://your-litebin.example.com"
+	case strings.Contains(l, "token"):
+		return "paste the admin token"
+	case strings.Contains(l, "target url"):
+		return "https://app.example.com/hello"
+	case strings.Contains(l, "run label"):
+		return "defaults to the URL host"
+	case strings.Contains(l, "pre-auth url"):
+		return "https://app.example.com/login"
+	case strings.Contains(l, "pre-auth method"):
+		return "GET"
+	case strings.Contains(l, "pre-auth body"):
+		return "{\"user\":\"bench\"} (optional)"
+	case strings.Contains(l, "host overrides"):
+		return "app.local=127.0.0.1"
+	case strings.Contains(l, "headers"):
+		return "Authorization: Bearer $TOKEN"
+	case strings.Contains(l, "cookies"):
+		return "session=abc123"
+	case strings.Contains(l, "basic"):
+		return "user:pass"
+	case strings.Contains(l, "method"):
+		return "GET"
+	case strings.Contains(l, "body"):
+		return "{\"key\":\"value\"} (optional)"
+	case strings.Contains(l, "path"):
+		return "/"
+	default:
+		return ""
 	}
-	b.WriteString("  Enter/q to quit\n")
-	return b.String()
 }
 
-func renderSummary(rep results.Report) string {
-	at, br := rep.Summary()
-	var maxRPS float64
-	bestRep := 0
-	bestRepRPS := -1.0
-	for _, run := range rep.Runs {
-		for _, s := range run.Samples {
-			if s.RPS > maxRPS {
-				maxRPS = s.RPS
+func (m *Model) setInputWidths() {
+	w := m.width - 12
+	if w < 32 {
+		w = 32
+	}
+	if w > 74 {
+		w = 74
+	}
+	for i := range m.inputs {
+		wi := w
+		if m.screen == scrURL && m.urlAdvanced && i > urlToggleIndex {
+			wi = w - 22
+			if wi < 20 {
+				wi = 20
 			}
 		}
-		if run.AtSLARPS > bestRepRPS {
-			bestRepRPS, bestRep = run.AtSLARPS, run.Rep
-		}
+		m.inputs[i].Width = wi
 	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("  cell      %s\n", rep.Cell))
-	b.WriteString(fmt.Sprintf("  at-SLA    %.2f rps   (p95 <= %d ms, median of %d reps)\n", at, rep.SLAms, len(rep.Runs)))
-	b.WriteString(fmt.Sprintf("  break     %s\n", breakLabel(br)))
-	b.WriteString(fmt.Sprintf("  max RPS   %.2f\n\n", maxRPS))
-	b.WriteString("    rep  at-SLA   break     best VUs  best RPS  p95@best\n")
-	b.WriteString("  ─────────────────────────────────────────────────────────\n")
-	for _, run := range rep.Runs {
-		bv, brps, bp95, _ := results.BestStep(run.Samples, rep.SLAms)
-		if run.Rep == bestRep {
-			row := fmt.Sprintf("★ %-4d %-8.2f %-9s %-9d %-9.2f %.1f", run.Rep, run.AtSLARPS, breakLabel(run.BreakVUs), bv, brps, bp95)
-			b.WriteString(bestStyle.Render(row) + "\n")
-		} else {
-			b.WriteString(fmt.Sprintf("  %-4d %-8.2f %-9s %-9d %-9.2f %.1f\n",
-				run.Rep, run.AtSLARPS, breakLabel(run.BreakVUs), bv, brps, bp95))
-		}
-	}
-	if bestRep > 0 {
-		b.WriteString(fmt.Sprintf("\n  ★ best rep: #%d — %.2f rps at SLA (p95 <= %d ms)\n", bestRep, bestRepRPS, rep.SLAms))
-	}
-	return b.String()
-}
-
-var bestStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#e0602f"))
-
-func breakLabel(v int) string {
-	if v == 0 {
-		return "clean"
-	}
-	return fmt.Sprintf("%d VUs", v)
-}
-
-func liveBest(samples []runner.Event, slaMs int) string {
-	var best float64
-	var bestVUs int
-	for _, ev := range samples {
-		if ev.Sample != nil && ev.Sample.P95Ms <= float64(slaMs) && ev.Sample.FailPct < 5 && ev.Sample.RPS > best {
-			best, bestVUs = ev.Sample.RPS, ev.Sample.VUs
-		}
-	}
-	if best == 0 {
-		return "best so far: —"
-	}
-	return fmt.Sprintf("best so far: %.2f rps @ %d VUs (p95 <= %d ms)", best, bestVUs, slaMs)
-}
-
-func renderSamples(samples []runner.Event, slaMs, limit int) string {
-	var b strings.Builder
-	b.WriteString("  rep  VUs    RPS     med     p95     p99     fail\n")
-	b.WriteString("  ─────────────────────────────────────────────────\n")
-	if len(samples) == 0 {
-		b.WriteString("  (waiting for the first step to finish…)\n")
-		return b.String()
-	}
-	start := 0
-	if len(samples) > limit {
-		start = len(samples) - limit
-	}
-	for _, ev := range samples[start:] {
-		s := ev.Sample
-		if s == nil {
-			continue
-		}
-		b.WriteString(fmt.Sprintf("  %-4d %-6d %-7.2f %-7.1f %-7.1f %-7.1f %.2f%%\n",
-			ev.Rep, s.VUs, s.RPS, s.MedMs, s.P95Ms, s.P99Ms, s.FailPct))
-	}
-	return b.String()
-}
-
-func (m Model) start() (tea.Model, tea.Cmd) {
-	cfg := m.cfg
-	cfg.TargetURL = strings.TrimSpace(m.inputs[0].Value())
-	cfg.Cell = strings.TrimSpace(m.inputs[1].Value())
-	if cfg.TargetURL == "" {
-		m.err = fmt.Errorf("target URL is required")
-		m.state = stError
-		return m, nil
-	}
-	if cfg.Cell == "" {
-		cfg.Cell = "target"
-	}
-	if v, err := strconv.Atoi(strings.TrimSpace(m.inputs[2].Value())); err == nil && v > 0 {
-		cfg.SLAms = v
-	}
-	if th, err := strconv.ParseFloat(strings.TrimSpace(m.inputs[3].Value()), 64); err == nil && th >= 0 {
-		cfg.Think = th
-	}
-	if vus, err := parseVUs(m.inputs[4].Value()); err == nil && len(vus) > 0 {
-		cfg.VUs = vus
-	}
-	if lim, err := strconv.Atoi(strings.TrimSpace(m.inputs[5].Value())); err == nil && lim >= 0 {
-		cfg.SampleLimit = lim
-	}
-	m.cfg = cfg
-	m.state = stRunning
-	m.startTime = time.Now()
-	m.now = time.Now()
-	m.totalSteps = len(cfg.VUs) * cfg.Reps
-	m.events = make(chan tea.Msg, 64)
-
-	go func(ch chan tea.Msg) {
-		defer close(ch)
-		rep, err := runner.RunWithProgress(context.Background(), cfg, func(ev runner.Event) {
-			ch <- progressMsg{ev: ev}
-		})
-		if err != nil {
-			ch <- runDoneMsg{report: rep, err: err}
-			return
-		}
-		path, err := report.Write(cfg.OutDir, rep)
-		ch <- runDoneMsg{path: path, report: rep, err: err}
-	}(m.events)
-
-	return m, tea.Batch(m.spin.Tick, tickCmd(), readNext(m.events))
 }
 
 func (m *Model) applyFocus() {
@@ -398,6 +756,584 @@ func (m *Model) applyFocus() {
 		} else {
 			m.inputs[i].Blur()
 		}
+	}
+}
+
+func (m *Model) buildProjectChoices() {
+	m.choices = nil
+	if m.busy && len(m.projects) == 0 {
+		return
+	}
+	if len(m.projects) == 0 {
+		m.choices = []choice{{Title: "No projects returned", Desc: "Deploy an app on this server first, then come back.", Disabled: true}}
+		return
+	}
+	for _, p := range m.projects {
+		mark := "○ "
+		if m.selected[p.ID] {
+			mark = "◉ "
+		}
+		title := mark + p.ID
+		if p.Name != nil && strings.TrimSpace(*p.Name) != "" && *p.Name != p.ID {
+			title += "  " + strings.TrimSpace(*p.Name)
+		}
+		desc := p.Status
+		if p.CustomDomain != nil && strings.TrimSpace(*p.CustomDomain) != "" {
+			desc += " · " + strings.TrimSpace(*p.CustomDomain)
+		} else if m.meta.Domain != "" {
+			desc += " · " + fit(litebin.ProjectURL(m.meta, p), 52)
+		}
+		m.choices = append(m.choices, choice{Title: title, Desc: desc, Tag: p.Status})
+	}
+}
+
+func (m Model) toggleProject() (tea.Model, tea.Cmd) {
+	if m.busy || len(m.projects) == 0 || m.cursor < 0 || m.cursor >= len(m.projects) {
+		return m, nil
+	}
+	if m.selected == nil {
+		m.selected = map[string]bool{}
+	}
+	id := m.projects[m.cursor].ID
+	m.selected[id] = !m.selected[id]
+	cur := m.cursor
+	m.buildProjectChoices()
+	m.cursor = cur
+	return m, nil
+}
+
+func (m Model) submitProjects() (tea.Model, tea.Cmd) {
+	if m.busy {
+		return m, nil
+	}
+	count := 0
+	for _, p := range m.projects {
+		if m.selected[p.ID] {
+			count++
+		}
+	}
+	if count == 0 {
+		m.err = "select at least one project (space toggles)"
+		return m, nil
+	}
+	m.err = ""
+	m.goTo(scrProjectPath)
+	return m, nil
+}
+
+func (m Model) removeLastTarget() (tea.Model, tea.Cmd) {
+	if len(m.targets) == 0 {
+		return m, nil
+	}
+	m.targets = m.targets[:len(m.targets)-1]
+	m.cursor = 0
+	if len(m.targets) == 0 {
+		m.resetURLDraft()
+		m.goTo(scrURL)
+		return m, nil
+	}
+	m.setupScreen()
+	return m, nil
+}
+
+func (m *Model) resetURLDraft() {
+	m.urlDraft, m.labelDraft = "", ""
+	m.urlAdvanced = false
+	m.urlAdv = advDraft{Method: "GET", PreAuthMethod: "GET"}
+}
+
+func toggleText(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// captureURLForm stores the current form values before the advanced fields are
+// expanded or collapsed.
+func (m *Model) captureURLForm() {
+	if len(m.inputs) >= 2 {
+		m.urlDraft = m.inputs[0].Value()
+		m.labelDraft = m.inputs[1].Value()
+	}
+	if m.urlAdvanced && len(m.inputs) >= urlToggleIndex+10 {
+		m.urlAdv.Method = m.inputs[3].Value()
+		m.urlAdv.Body = m.inputs[4].Value()
+		m.urlAdv.Headers = m.inputs[5].Value()
+		m.urlAdv.Cookies = m.inputs[6].Value()
+		m.urlAdv.Basic = m.inputs[7].Value()
+		m.urlAdv.PreAuthURL = m.inputs[8].Value()
+		m.urlAdv.PreAuthMethod = m.inputs[9].Value()
+		m.urlAdv.PreAuthBody = m.inputs[10].Value()
+		m.urlAdv.Hosts = m.inputs[11].Value()
+	}
+}
+
+func (m Model) toggleURLAdvanced() (tea.Model, tea.Cmd) {
+	m.captureURLForm()
+	m.urlAdvanced = !m.urlAdvanced
+	m.setupScreen()
+	m.focus = urlToggleIndex
+	m.applyFocus()
+	return m, nil
+}
+
+func joinList(xs []string) string { return strings.Join(xs, "; ") }
+
+// splitKV splits a semicolon-separated list and keeps entries that contain sep.
+func splitKV(s, sep string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" || !strings.Contains(part, sep) {
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+func (m Model) choose() (tea.Model, tea.Cmd) {
+	switch m.screen {
+	case scrWelcome:
+		switch m.cursor {
+		case 0:
+			m.path = "url"
+			m.targets = nil
+			m.goTo(scrURL)
+		case 1:
+			m.path = "litebin"
+			m.goTo(scrConnect)
+		case 2:
+			m.path = "fresh"
+			m.goTo(scrFresh)
+		}
+	case scrConnectMode:
+		switch m.cursor {
+		case 0:
+			return m.beginPairing()
+		case 1:
+			m.goTo(scrToken)
+		}
+	case scrWhat:
+		switch m.cursor {
+		case 0:
+			if !m.who.HasAdmin() {
+				m.err = "the benchmark suite needs an admin-scope token to delete projects and volumes"
+				return m, nil
+			}
+			m.goTo(scrSuite)
+		case 1:
+			m.path = "project"
+			m.projects = nil
+			m.selected = map[string]bool{}
+			m.busy = true
+			m.err = ""
+			m.goTo(scrProjects)
+			return m, tea.Batch(m.spin.Tick, loadProjectsCmd(m.server, m.token, m.cfg.Insecure))
+		}
+	case scrQueue:
+		switch m.cursor {
+		case 0:
+			if len(m.targets) > 0 {
+				m.goTo(scrProfile)
+				return m, nil
+			}
+			// No targets yet: add one.
+			m.resetURLDraft()
+			m.goTo(scrURL)
+		case 1:
+			m.resetURLDraft()
+			m.goTo(scrURL)
+		}
+	case scrSuite:
+		switch m.cursor {
+		case 0:
+			m.cells = suite.TableA()
+			m.suiteLabel = "Table A"
+		case 1:
+			m.cells = suite.TableB()
+			m.suiteLabel = "Table B"
+		case 2:
+			m.cells = suite.All()
+			m.suiteLabel = "Table A + B"
+		case 3:
+			m.cells = suite.AllStacksAllDBs()
+			m.suiteLabel = "All stacks × all DBs"
+		}
+		m.goTo(scrProfile)
+	case scrProfile:
+		profs := suite.Profiles()
+		if m.cursor == len(profs) {
+			m.profile = profs[1]
+			m.goTo(scrCustomProfile)
+			return m, nil
+		}
+		m.profile = profs[m.cursor]
+		m.buildPlan()
+		m.goTo(scrReview)
+	}
+	return m, nil
+}
+
+func (m Model) submitForm() (tea.Model, tea.Cmd) {
+	switch m.screen {
+	case scrURL:
+		raw := strings.TrimSpace(m.inputs[0].Value())
+		if raw == "" {
+			m.err = "target URL is required"
+			return m, nil
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			m.err = "enter a valid http(s) URL"
+			return m, nil
+		}
+		m.urlDraft = raw
+		m.labelDraft = strings.TrimSpace(m.inputs[1].Value())
+		if m.labelDraft == "" || m.labelDraft == "target" {
+			m.labelDraft = u.Host
+		}
+		if m.labelDraft == "" {
+			m.labelDraft = "litebenchy run"
+		}
+		target := exec.Target{URL: raw, Label: m.labelDraft, Method: "GET"}
+		if m.urlAdvanced && len(m.inputs) >= urlToggleIndex+10 {
+			target.Method = strings.ToUpper(strings.TrimSpace(m.inputs[3].Value()))
+			if target.Method == "" {
+				target.Method = "GET"
+			}
+			target.Body = strings.TrimSpace(m.inputs[4].Value())
+			target.Headers = splitKV(m.inputs[5].Value(), ":")
+			target.Cookies = splitKV(m.inputs[6].Value(), "=")
+			target.Basic = strings.TrimSpace(m.inputs[7].Value())
+			target.PreAuthURL = strings.TrimSpace(m.inputs[8].Value())
+			target.PreAuthMethod = strings.ToUpper(strings.TrimSpace(m.inputs[9].Value()))
+			if target.PreAuthMethod == "" {
+				target.PreAuthMethod = "GET"
+			}
+			target.PreAuthBody = strings.TrimSpace(m.inputs[10].Value())
+			target.Hosts = splitKV(m.inputs[11].Value(), "=")
+		}
+		if m.path == "project" {
+			m.targets = []exec.Target{target}
+			m.goTo(scrProfile)
+			return m, nil
+		}
+		m.targets = append(m.targets, target)
+		m.resetURLDraft()
+		m.goToReplace(scrQueue)
+		return m, nil
+	case scrProjectPath:
+		path := strings.TrimSpace(m.inputs[0].Value())
+		if path == "" {
+			path = "/"
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		method := strings.ToUpper(strings.TrimSpace(m.inputs[1].Value()))
+		if method == "" {
+			method = "GET"
+		}
+		m.projectPath, m.projectMethod = path, method
+		m.targets = nil
+		for _, p := range m.projects {
+			if !m.selected[p.ID] {
+				continue
+			}
+			label := p.ID
+			if p.Name != nil && strings.TrimSpace(*p.Name) != "" {
+				label = strings.TrimSpace(*p.Name)
+			}
+			m.targets = append(m.targets, exec.Target{
+				URL:    strings.TrimRight(litebin.ProjectURL(m.meta, p), "/") + path,
+				Label:  label,
+				Method: method,
+			})
+		}
+		if len(m.targets) == 0 {
+			m.err = "select at least one project (space toggles)"
+			return m, nil
+		}
+		m.goTo(scrProfile)
+		return m, nil
+	case scrConnect, scrFresh:
+		server := strings.TrimSpace(m.inputs[0].Value())
+		if server == "" {
+			m.err = "LiteBin server URL is required"
+			return m, nil
+		}
+		m.server, m.token = server, ""
+		m.goTo(scrConnectMode)
+		return m, nil
+	case scrToken:
+		token := strings.TrimSpace(m.inputs[0].Value())
+		if token == "" {
+			m.err = "admin token is required"
+			return m, nil
+		}
+		m.token = token
+		m.busy = true
+		m.err = ""
+		return m, tea.Batch(m.spin.Tick, validateCmd(m.server, token, m.cfg.Insecure))
+	case scrCustomProfile:
+		p := suite.Profile{Name: "Custom", SLAms: m.profile.SLAms, Think: m.profile.Think, RealThink: m.profile.RealThink, Duration: m.profile.Duration, Reps: m.profile.Reps, SampleLimit: m.profile.SampleLimit, VUs: m.profile.VUs}
+		if v, err := strconv.Atoi(strings.TrimSpace(m.inputs[0].Value())); err == nil && v > 0 {
+			p.SLAms = v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(m.inputs[1].Value()), 64); err == nil && v >= 0 {
+			p.Think = v
+		}
+		if v, err := parseVUs(m.inputs[2].Value()); err == nil && len(v) > 0 {
+			p.VUs = v
+		}
+		if v := strings.TrimSpace(m.inputs[3].Value()); v != "" {
+			p.Duration = v
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(m.inputs[4].Value())); err == nil && v > 0 {
+			p.Reps = v
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(m.inputs[5].Value())); err == nil && v >= 0 {
+			p.SampleLimit = v
+		}
+		m.profile = p
+		m.buildPlan()
+		m.goTo(scrReview)
+	}
+	return m, nil
+}
+
+func (m *Model) buildPlan() {
+	m.plan = exec.Plan{
+		Profile:  m.profile,
+		OutDir:   m.cfg.OutDir,
+		K6Path:   m.cfg.K6Path,
+		Insecure: m.cfg.Insecure,
+		Cleanup:  true,
+	}
+	if m.path == "url" || m.path == "project" {
+		m.plan.Mode = exec.ModeURL
+		m.plan.Targets = m.targets
+		m.plan.Cleanup = false
+	} else {
+		m.plan.Mode = exec.ModeSuite
+		m.plan.Cells = m.cells
+		m.plan.Server = m.server
+		m.plan.Token = m.token
+		m.plan.Meta = m.meta
+	}
+}
+
+func (m Model) startPlan() (tea.Model, tea.Cmd) {
+	if len(m.plan.Cells) == 0 && len(m.plan.Targets) == 0 {
+		m.err = "nothing to run"
+		return m, nil
+	}
+	m.screen = scrRunning
+	m.running = true
+	m.busy = false
+	m.err = ""
+	m.current = exec.Event{}
+	m.samples = nil
+	m.results = nil
+	m.resultCursor = 0
+	m.runErr = nil
+	m.startTime, m.now = time.Now(), time.Now()
+	m.events = make(chan tea.Msg, 128)
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	plan := m.plan
+	ch := m.events
+	go func() {
+		defer close(ch)
+		results, err := exec.Run(ctx, plan, func(ev exec.Event) {
+			ch <- runEventMsg{ev: ev}
+		})
+		ch <- runDoneMsg{results: results, err: err}
+	}()
+	return m, tea.Batch(m.spin.Tick, tickCmd(), readNext(m.events))
+}
+
+func validateCmd(server, token string, insecure bool) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c, err := litebin.New(server, token, insecure)
+		if err != nil {
+			return validatedMsg{err: err}
+		}
+		meta, who, err := c.Validate(ctx)
+		return validatedMsg{meta: meta, who: who, err: err}
+	}
+}
+
+// beginPairing starts LiteBin's device flow: the user approves in the browser
+// and the token arrives over the channel without being pasted into the TUI.
+func (m *Model) beginPairing() (tea.Model, tea.Cmd) {
+	m.goTo(scrPairing)
+	m.pairing = true
+	m.busy = false
+	m.pairingServer = m.server
+	m.pairingStart = litebin.PairingStart{}
+	m.pairingStatus = "starting pairing…"
+	m.err = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	m.pairCancel = cancel
+	ch := make(chan tea.Msg, 32)
+	m.pairEvents = ch
+	server, insecure := m.server, m.cfg.Insecure
+	go func() {
+		defer close(ch)
+		pairLoop(ctx, server, "litebenchy TUI", "admin", insecure, ch)
+	}()
+	return m, tea.Batch(m.spin.Tick, readNext(ch))
+}
+
+func (m *Model) cancelPairing() {
+	if m.pairCancel != nil {
+		m.pairCancel()
+		m.pairCancel = nil
+	}
+	m.pairing = false
+	m.pairEvents = nil
+}
+
+func pairLoop(ctx context.Context, server, clientName, scope string, insecure bool, ch chan<- tea.Msg) {
+	client, err := litebin.New(server, "", insecure)
+	if err != nil {
+		ch <- pairingFailedMsg{err: err}
+		return
+	}
+	start, err := client.StartPairing(ctx, clientName, scope)
+	if err != nil {
+		ch <- pairingFailedMsg{err: err}
+		return
+	}
+	ch <- pairingStartedMsg{server: client.BaseURL, start: start}
+
+	interval := time.Duration(start.Interval) * time.Second
+	if interval < time.Second {
+		interval = 3 * time.Second
+	}
+	if interval > 10*time.Second {
+		interval = 10 * time.Second
+	}
+	expires := time.Duration(start.ExpiresIn) * time.Second
+	if expires <= 0 {
+		expires = 10 * time.Minute
+	}
+	deadline := time.Now().Add(expires)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		if time.Now().After(deadline) {
+			ch <- pairingFailedMsg{err: fmt.Errorf("pairing expired; start again")}
+			return
+		}
+		poll, err := client.PollPairing(ctx, start.DeviceCode)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue // transient network or rate-limit error
+		}
+		switch poll.Status {
+		case "ok":
+			if poll.Token == "" {
+				continue
+			}
+			ch <- pairingDoneMsg{token: poll.Token, scope: poll.Scope}
+			return
+		case "denied":
+			ch <- pairingFailedMsg{err: fmt.Errorf("pairing was denied in the dashboard")}
+			return
+		case "expired":
+			ch <- pairingFailedMsg{err: fmt.Errorf("pairing expired; start again")}
+			return
+		default:
+			ch <- pairingPollMsg{status: "waiting for approval"}
+		}
+	}
+}
+
+func openBrowser(rawURL string) error {
+	if rawURL == "" {
+		return fmt.Errorf("empty open target")
+	}
+	var cmd *osexec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = osexec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+	case "darwin":
+		cmd = osexec.Command("open", rawURL)
+	default:
+		cmd = osexec.Command("xdg-open", rawURL)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func openReport(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	return openBrowser(abs)
+}
+
+func (m Model) openSelectedReport() (tea.Model, tea.Cmd) {
+	if len(m.results) == 0 {
+		return m, nil
+	}
+	cursor := m.resultCursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(m.results) {
+		cursor = len(m.results) - 1
+	}
+	r := m.results[cursor]
+	if r.Err != nil {
+		m.err = "this cell failed before a report was written: " + r.Err.Error()
+		return m, nil
+	}
+	if r.ReportPath == "" {
+		m.err = "no report was written for this run"
+		return m, nil
+	}
+	if err := openReport(r.ReportPath); err != nil {
+		m.err = "could not open report: " + err.Error()
+		return m, nil
+	}
+	m.err = ""
+	return m, nil
+}
+
+func loadProjectsCmd(server, token string, insecure bool) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		c, err := litebin.New(server, token, insecure)
+		if err != nil {
+			return projectsMsg{err: err}
+		}
+		meta, err := c.Meta(ctx)
+		if err != nil {
+			return projectsMsg{err: err}
+		}
+		projects, err := c.ListProjects(ctx)
+		return projectsMsg{meta: meta, projects: projects, err: err}
 	}
 }
 
@@ -418,7 +1354,7 @@ func parseVUs(s string) ([]int, error) {
 	return out, nil
 }
 
-func joinInts(xs []int) string {
+func ints(xs []int) string {
 	parts := make([]string, len(xs))
 	for i, x := range xs {
 		parts[i] = strconv.Itoa(x)

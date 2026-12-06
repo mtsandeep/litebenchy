@@ -77,10 +77,19 @@ bash / zsh:
 
 k6 is auto-detected. Add `--k6 /path/to/k6` if it is somewhere unusual.
 
-Form fields: **Target URL**, **Run label** (e.g. `go:mysql`), **SLA p95 (ms)**, **Think (s)**, **VU steps**, **Sample cap (KB)**.
-`tab/↓` next · `shift+tab/↑` prev · `enter` run · `ctrl+c` quit.
+The wizard has three starting points:
 
-During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", and an elapsed clock. When done it prints the per-rep best table (winning rep highlighted) and the report path.
+| Mode | What it does |
+|---|---|
+| **Existing URL** | Benchmark one or more URLs one after another. Enter just the URL and a label (blank defaults to the URL host); method, body, and auth are under **Advanced request options**. |
+| **LiteBin server** | Enter the server URL, then choose **Pair this machine** or **Paste an admin token**. Run the fixture suite (Table A, Table B, or every stack × DB) or benchmark projects already deployed on that server. |
+| **Fresh VPS** | Shows the non-interactive LiteBin install command with `--create-admin`, asks for the server URL, then offers the same pairing/token choice. Approve with admin scope in the browser; the token arrives automatically. |
+
+Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
+
+Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
+
+During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", and the plan progress. When done it lists each cell's at-SLA RPS, break point, and report path. Select a row with the arrow keys and press `Enter` or `o` to open the full HTML report in your browser.
 
 ### Non-interactive
 
