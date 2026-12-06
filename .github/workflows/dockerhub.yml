@@ -1,12 +1,13 @@
 name: dockerhub
 
 on:
+  # Fixture images are only published for releases. Pushing to main (or a
+  # manual dispatch) must not rebuild or retag anything: the fixtures only
+  # change when bench/apps/** does, and untagged commits are unreproducible
+  # clutter on Docker Hub.
   push:
-    branches:
-      - main
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,14 +33,13 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          # One Docker Hub repository, one tag per fixture stack.
-          # go / rust / node / python / php on main;
-          # go-v0.1.0 (etc.) on version tags.
+          # One Docker Hub repository, one image per fixture stack, published
+          # only on version tags. Each stack gets two names for the same
+          # digest: the floating `go` tag and the pinned `go-v0.1.0` tag.
           images: ${{ secrets.DOCKERHUB_USERNAME }}/litebenchy
           tags: |
-            type=raw,value=${{ matrix.stack }},enable={{is_default_branch}}
+            type=raw,value=${{ matrix.stack }}
             type=ref,event=tag,prefix=${{ matrix.stack }}-
-            type=sha,prefix=${{ matrix.stack }}-sha-
 
       - name: Build and push
         uses: docker/build-push-action@v6
