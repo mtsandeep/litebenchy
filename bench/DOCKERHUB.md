@@ -2,7 +2,9 @@
 
 Minimal, identical fixture images for [litebenchy](https://litebenchy.e4dx.com) — measure what a deployed web stack can actually serve, through its proxy and TLS.
 
-One repository holds one tag per stack. There is intentionally no global `latest`.
+One repository holds one tag per stack. There is intentionally no global `latest`:
+the tags are five different stacks, not newer versions of one image, so a floating
+`latest` would silently pick one stack for you.
 
 ## Tags
 
@@ -24,7 +26,7 @@ python-v0.1.0
 php-v0.1.0
 ```
 
-Every build also gets a `*-sha-*` tag.
+Images are published only for `v*` release tags. Pushes to `main` publish nothing.
 
 ## Routes
 

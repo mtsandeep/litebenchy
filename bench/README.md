@@ -145,9 +145,11 @@ Add these repository secrets:
   The description PATCH requires the delete scope in practice, per the Docker Hub
   description action docs. The same token also covers image pushes.
 
-On `main` it pushes the stack tags (`go`, `rust`, …) plus `go-sha-*`; on `v*` tags it
-pushes `go-v0.1.0`, etc. There is no global `latest` tag because the repository holds all
-five stacks. Point `BENCH_IMAGE` at the published image to use it, e.g.
+Publishing happens only for `v*` release tags: each stack gets its floating tag
+(`go`, `rust`, …) plus the pinned version tag (`go-v0.1.0`, …). Pushes to `main` and
+manual dispatches publish nothing. There is no global `latest` tag because the
+repository holds five different stacks, not versions of one image. Point
+`BENCH_IMAGE` at the published image to use it, e.g.
 `BENCH_IMAGE=mtsandeep/litebenchy:go`.
 
 The release workflow updates the Docker Hub short and long descriptions from
