@@ -66,7 +66,17 @@ func (c Cell) Runs() int {
 	return 1
 }
 
-func imageFor(stack string) string { return ImageRepo + ":" + stack }
+// ImageVersion is set by the CLI from the release tag (e.g. v0.1.0). Release
+// builds use the pinned `stack-v0.1.0` tags; dev builds use floating stack tags.
+var ImageVersion string
+
+func imageFor(stack string) string {
+	v := strings.TrimSpace(ImageVersion)
+	if v != "" && v != "dev" {
+		return ImageRepo + ":" + stack + "-" + v
+	}
+	return ImageRepo + ":" + stack
+}
 
 func newNoDB(stack string) Cell {
 	return Cell{
@@ -168,6 +178,23 @@ func TableB() []Cell {
 func All() []Cell {
 	out := append([]Cell{}, TableA()...)
 	out = append(out, TableB()...)
+	return out
+}
+
+// CombinedTableB is Go against each database, one deployment per database
+// with read and write measured in the same container.
+func CombinedTableB() []Cell {
+	out := make([]Cell, 0, len(DBs))
+	for _, db := range DBs {
+		out = append(out, newCombinedDB("go", db))
+	}
+	return out
+}
+
+// CombinedAll is Table A plus the combined Table B.
+func CombinedAll() []Cell {
+	out := append([]Cell{}, TableA()...)
+	out = append(out, CombinedTableB()...)
 	return out
 }
 
@@ -274,6 +301,8 @@ func Compose(c Cell) string {
 		b.WriteString("      timeout: 3s\n")
 		b.WriteString("      retries: 30\n")
 		b.WriteString("      start_period: 10s\n")
+		b.WriteString("    volumes:\n")
+		b.WriteString("      - bench-db:/var/lib/mysql\n")
 	}
 	if c.DB == "postgres" {
 		b.WriteString("\n  db:\n")
@@ -299,11 +328,18 @@ func Compose(c Cell) string {
 		b.WriteString("      timeout: 3s\n")
 		b.WriteString("      retries: 30\n")
 		b.WriteString("      start_period: 5s\n")
+		b.WriteString("    volumes:\n")
+		b.WriteString("      - bench-db:/var/lib/postgresql/data\n")
 	}
 
 	if c.DB == "sqlite" {
 		b.WriteString("\nvolumes:\n")
 		b.WriteString("  bench-data:\n")
+	} else if c.DB == "mysql" || c.DB == "postgres" {
+		// Use a named volume instead of the image's anonymous VOLUME so
+		// LiteBin can track and delete it with the project.
+		b.WriteString("\nvolumes:\n")
+		b.WriteString("  bench-db:\n")
 	}
 	return b.String()
 }

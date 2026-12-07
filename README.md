@@ -81,11 +81,19 @@ The wizard has three starting points:
 
 | Mode | What it does |
 |---|---|
-| **Existing URL** | Benchmark one or more URLs one after another. Enter just the URL and a label (blank defaults to the URL host); method, body, and auth are under **Advanced request options**. |
-| **LiteBin server** | Enter the server URL, then choose **Pair this machine** or **Paste an admin token**. Run the fixture suite (Table A, Table B, every stack × DB, a combined read+write matrix, or a custom stack/DB/mode selection) or benchmark projects already deployed on that server. |
-| **Fresh VPS** | Shows the non-interactive LiteBin install command with `--create-admin`, asks for the server URL, then offers the same pairing/token choice. Approve with admin scope in the browser; the token arrives automatically. |
+| **Benchmark a URL** | Use an app that is already deployed and reachable. Enter just the URL and a label (blank defaults to the URL host); method, body, and auth are under **Advanced request options**. Save a configured target by name from the run queue and load it next time. |
+| **Benchmark on LiteBin** | Use an already installed LiteBin and benchmark on it. Pair this machine or paste an admin token, then run the fixture suite (Table A, Table B, every stack × DB, a combined read+write matrix, or a custom stack/DB/mode selection) or benchmark existing projects. |
+| **New VPS fast lane** | Install LiteBin and benchmark. Shows the non-interactive install command with `--create-admin`, then handles the pairing and suite flow. |
 
-Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. The combined suite deploys once per stack × database, measures read first and then write against the same container, and writes a report for each phase. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
+After a successful pairing or token paste, choose **Save token for next time**. Tokens are stored in the per-user config directory (`litebenchy/credentials.json`, user-only permissions where supported), and the connect screen offers **Use saved token** plus **Forget saved token** on later runs.
+
+Saved URL targets live in `litebenchy/targets.json` in the same directory. They store the URL, label, method, body, headers, cookies, basic auth, pre-auth settings, and host overrides; the save screen has an **Include auth values** toggle.
+
+Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Database suites default to the **combined per database** layout: one container per stack × database, read then write against the same deployment. Pick **Separate read/write cells** on the layout screen when each workload should get a fresh container and volume. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
+
+When a plan has multiple cells or URL targets, litebenchy also writes a **combined summary report** (`litebenchy-summary-*.html`) with each target's at-SLA RPS, break point, best-rep capacity, and links to the per-cell reports. Press `c` on the results screen to open it.
+
+Release binaries pin the fixture images to the release tag (`mtsandeep/litebenchy:go-vX.Y.Z`), so a cached older `:go` image cannot be reused silently. Development builds use the floating `:go` tags.
 
 Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
 
@@ -218,7 +226,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 ## Reading the report
 
 - **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`.
-- **Break point** — first VU step that leaves the SLA or shows failures.
+- **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed.
 - **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
 - **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
 - **Sample per step** — an icon on each row opens a fixed, scrollable modal with the captured response body.

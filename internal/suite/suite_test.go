@@ -18,6 +18,12 @@ func TestSuiteCounts(t *testing.T) {
 	if got := len(AllStacksAllDBs()); got != 35 {
 		t.Fatalf("AllStacksAllDBs = %d, want 35", got)
 	}
+	if got := len(CombinedTableB()); got != 3 {
+		t.Fatalf("CombinedTableB = %d, want 3 deployments", got)
+	}
+	if got := len(CombinedAll()); got != 8 {
+		t.Fatalf("CombinedAll = %d, want 8 deployments", got)
+	}
 	if got := len(CombinedAllStacksAllDBs()); got != 20 {
 		t.Fatalf("CombinedAllStacksAllDBs = %d, want 20 deployments", got)
 	}
@@ -63,13 +69,13 @@ func TestCellIDsAndCompose(t *testing.T) {
 	}
 
 	my := Compose(newDB("go", "mysql", "write"))
-	for _, want := range []string{"mysql:8.4", "DB_PORT: \"3306\"", "depends_on", "condition: service_healthy", "mysqladmin ping"} {
+	for _, want := range []string{"mysql:8.4", "DB_PORT: \"3306\"", "depends_on", "condition: service_healthy", "mysqladmin ping", "bench-db:/var/lib/mysql", "bench-db:"} {
 		if !strings.Contains(my, want) {
 			t.Fatalf("mysql compose missing %q:\n%s", want, my)
 		}
 	}
 	pg := Compose(newDB("go", "postgres", "read"))
-	for _, want := range []string{"postgres:17", "DB_PORT: \"5432\"", "condition: service_healthy", "pg_isready -U bench -d bench"} {
+	for _, want := range []string{"postgres:17", "DB_PORT: \"5432\"", "condition: service_healthy", "pg_isready -U bench -d bench", "bench-db:/var/lib/postgresql/data", "bench-db:"} {
 		if !strings.Contains(pg, want) {
 			t.Fatalf("postgres compose missing %q:\n%s", want, pg)
 		}
@@ -111,6 +117,20 @@ func TestCustomMatrix(t *testing.T) {
 	}
 	if len(Custom([]string{"go"}, nil, nil, false, false)) != 0 {
 		t.Fatal("empty custom matrix should produce no cells")
+	}
+}
+
+func TestPinnedImageTag(t *testing.T) {
+	old := ImageVersion
+	defer func() { ImageVersion = old }()
+
+	ImageVersion = "v9.9.9"
+	if got := newNoDB("go").Image; got != "mtsandeep/litebenchy:go-v9.9.9" {
+		t.Fatalf("pinned image = %q", got)
+	}
+	ImageVersion = "dev"
+	if got := newNoDB("go").Image; got != "mtsandeep/litebenchy:go" {
+		t.Fatalf("dev image = %q", got)
 	}
 }
 

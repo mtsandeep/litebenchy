@@ -1,6 +1,9 @@
 package results
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // Sample is one k6 step (a fixed VU count for cfg.Duration).
 type Sample struct {
@@ -33,40 +36,65 @@ type Run struct {
 	Samples  []Sample `json:"samples"`
 	AtSLARPS float64  `json:"at_sla_rps"`
 	BreakVUs int      `json:"break_vus"`
+	// Dips are lower VU steps that breached SLA/failure limits but were
+	// followed by a higher passing step. They are ignored for the break point
+	// but worth surfacing so the run can be rechecked.
+	Dips []int `json:"dip_vus,omitempty"`
 }
 
 // Report is the top-level artifact written to JSON and rendered to HTML.
 type Report struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	Target      string    `json:"target"`
-	Cell        string    `json:"cell"`
-	K6Version   string    `json:"k6_version,omitempty"`
-	SLAms       int       `json:"sla_ms"`
-	ThinkSec    float64   `json:"think_sec"`
-	RealThinkSec float64  `json:"real_think_sec"`
-	SampleLimit int       `json:"sample_limit"`
-	Method      string    `json:"method,omitempty"`
-	AuthMode    string    `json:"auth_mode,omitempty"`
-	HeaderNames []string  `json:"header_names,omitempty"`
-	CookieNames []string  `json:"cookie_names,omitempty"`
-	PreAuthURL  string    `json:"pre_auth_url,omitempty"`
-	Insecure    bool      `json:"insecure,omitempty"`
-	VUs         []int     `json:"vus"`
-	Duration    string    `json:"duration"`
-	Reps        int       `json:"reps"`
-	Runs        []Run     `json:"runs"`
+	GeneratedAt  time.Time `json:"generated_at"`
+	Target       string    `json:"target"`
+	Cell         string    `json:"cell"`
+	K6Version    string    `json:"k6_version,omitempty"`
+	SLAms        int       `json:"sla_ms"`
+	ThinkSec     float64   `json:"think_sec"`
+	RealThinkSec float64   `json:"real_think_sec"`
+	SampleLimit  int       `json:"sample_limit"`
+	Method       string    `json:"method,omitempty"`
+	AuthMode     string    `json:"auth_mode,omitempty"`
+	HeaderNames  []string  `json:"header_names,omitempty"`
+	CookieNames  []string  `json:"cookie_names,omitempty"`
+	PreAuthURL   string    `json:"pre_auth_url,omitempty"`
+	Insecure     bool      `json:"insecure,omitempty"`
+	VUs          []int     `json:"vus"`
+	Duration     string    `json:"duration"`
+	Reps         int       `json:"reps"`
+	Runs         []Run     `json:"runs"`
 }
 
-// Summary aggregates the reps for the cell: median at-SLA RPS.
+// Summary aggregates the reps for the cell: median at-SLA RPS and the
+// upper-median break point. The upper median keeps one noisy low rep from
+// making a clean cell look broken.
 func (r Report) Summary() (atSLA float64, breakVUs int) {
+	if len(r.Runs) == 0 {
+		return 0, 0
+	}
 	vals := make([]float64, 0, len(r.Runs))
+	breaks := make([]int, 0, len(r.Runs))
 	for _, run := range r.Runs {
 		vals = append(vals, run.AtSLARPS)
-		if run.BreakVUs > breakVUs {
-			breakVUs = run.BreakVUs
+		breaks = append(breaks, run.BreakVUs)
+	}
+	sort.Ints(breaks)
+	return median(vals), breaks[len(breaks)/2]
+}
+
+// DipVUs returns the unique lower-VU dips seen across all reps.
+func (r Report) DipVUs() []int {
+	set := map[int]bool{}
+	for _, run := range r.Runs {
+		for _, vus := range run.Dips {
+			set[vus] = true
 		}
 	}
-	return median(vals), breakVUs
+	out := make([]int, 0, len(set))
+	for vus := range set {
+		out = append(out, vus)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func median(xs []float64) float64 {

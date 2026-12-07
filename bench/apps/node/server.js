@@ -63,7 +63,7 @@ function homePage() {
       facts += fact('database', label);
     }
     facts += fact('seeded rows', '10,000');
-    rows += rowGet('/db?id=42', 'read one row from items');
+    rows += rowGet(`/db?id=${Math.floor(Math.random() * ROWS) + 1}`, 'read one row from items');
     rows += rowPost('/write', 'insert one durable row');
     count = '05';
   }

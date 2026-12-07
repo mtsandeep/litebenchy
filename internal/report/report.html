@@ -155,7 +155,7 @@
       <div class="stat {{if eq .Break 0}}good{{else}}warn{{end}}">
         <span class="k">Break point</span>
         <span class="v">{{if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
-        <span class="s">first step off-SLA / failing</span>
+        <span class="s">first step off-SLA / failing{{if .Dips}} · dip at {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs ignored{{end}}</span>
       </div>
       <div class="stat">
         <span class="k">Peak RPS</span>
@@ -174,6 +174,12 @@
       </div>
     </div>
   </section>
+
+  {{if .Dips}}
+  <div class="note">
+    <p><b>Transient dip:</b> {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs breached the SLA/failure limit, but a higher VU step passed. It did not set the break point. Re-run the cell or inspect the per-rep table before trusting the result.</p>
+  </div>
+  {{end}}
 
   <div class="note">
     <h2>What this means (read before quoting the number)</h2>
@@ -199,7 +205,7 @@
         <tr class="{{if .Best}}best{{end}}">
           <td>{{if .Best}}<span class="star">★</span> {{end}}{{.Rep}}</td>
           <td>{{f2 .AtSLA}}</td>
-          <td>{{if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}</td>
+          <td>{{if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}{{if .Dips}} <span title="transient dip at a lower VU step">*</span>{{end}}</td>
           <td>{{.BestVUs}}</td>
           <td>{{f2 .BestRPS}}</td>
           <td>{{f1 .BestP95}}</td>
@@ -207,13 +213,14 @@
         {{end}}
       </tbody>
     </table>
+    {{if .Dips}}<p class="lead-note">* transient dip at a lower VU step; a higher step passed, so it did not set the break point.</p>{{end}}
   </section>
 
   <section>
     <h2>Details</h2>
     {{range $ri, $run := .Rep.Runs}}
     <details {{if eq $run.Rep $.BestRep}}open{{end}}>
-      <summary>Rep {{$run.Rep}} · at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
+      <summary>Rep {{$run.Rep}} · at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{if $run.Dips}} · dip at {{range $i, $v := $run.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
       {{$rep := $run.Rep}}
       <table>
         <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
@@ -295,7 +302,7 @@
         <li><b>med / p95 / p99</b> — full request→response latency percentiles.</li>
         <li><b>fail %</b> — HTTP non-2xx/3xx rate.</li>
         <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ {{.Rep.SLAms}}ms.</li>
-        <li><b>Break</b> — the first VU step that leaves the SLA or shows failures (headroom).</li>
+        <li><b>Break</b> - the first VU step above the highest passing step that leaves the SLA or shows failures (headroom). A transient dip at a lower VU count is ignored if a higher VU count recovers and passes.</li>
       </ul>
     </div>
   </section>

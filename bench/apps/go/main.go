@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"runtime"
@@ -162,7 +163,7 @@ func homePage() string {
 			facts += fact("database", label)
 		}
 		facts += fact("seeded rows", "10,000")
-		rows += rowGet("/db?id=42", "read one row from items") +
+		rows += rowGet(fmt.Sprintf("/db?id=%d", randomItemID()), "read one row from items") +
 			rowPost("/write", "insert one durable row")
 		count = "05"
 	}
@@ -186,6 +187,10 @@ func iconSpan(slug, label string) string {
 func fact(key, value string) string {
 	return `<div class="fact"><span class="k">` + key + `</span><span class="v">` + value + `</span></div>`
 }
+
+// randomItemID picks a row that exists in the seeded table so a home-page
+// refresh tests a different key each time.
+func randomItemID() int { return rand.IntN(rows) + 1 }
 
 func rowGet(path, desc string) string {
 	return `<a class="row" href="` + path + `"><span class="no"></span><span class="m">GET</span><span class="path">` + path + `</span><span class="leader"></span><span class="desc">` + desc + `</span><span class="act">→</span></a>`

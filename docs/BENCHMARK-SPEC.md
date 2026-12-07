@@ -13,7 +13,7 @@ It ships two tables:
 
 Every fixture supports every DB, so **custom runs** (e.g. `php:mysql`) are one cell, not a new matrix.
 
-The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target` (default **1000 ms**) with <5% failures. We also report the break point and a real-world concurrent-user estimate.
+The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target` (default **1000 ms**) with <5% failures. The break point is the first failing VU step above the highest passing step; a lower transient dip is ignored if a higher VU step recovers. We also report a real-world concurrent-user estimate.
 
 ---
 

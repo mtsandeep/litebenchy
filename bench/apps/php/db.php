@@ -167,7 +167,7 @@ function home_html(): string
             $facts .= fact('database', $label);
         }
         $facts .= fact('seeded rows', '10,000');
-        $rows .= row_get('/db?id=42', 'read one row from items');
+        $rows .= row_get('/db?id=' . random_int(1, 10000), 'read one row from items');
         $rows .= row_post('/write', 'insert one durable row');
         $count = '05';
     }

@@ -19,6 +19,7 @@ type repSummary struct {
 	Rep     int
 	AtSLA   float64
 	Break   int
+	Dips    []int
 	BestVUs int
 	BestRPS float64
 	BestP95 float64
@@ -29,6 +30,7 @@ type viewModel struct {
 	Rep        results.Report
 	AtSLA      float64
 	Break      int
+	Dips       []int
 	MaxRPS     float64
 	BestRep    int
 	BestRepRPS float64
@@ -69,7 +71,7 @@ func Write(outDir string, rep results.Report) (string, error) {
 		}
 		bv, brps, bp95, _ := results.BestStep(run.Samples, rep.SLAms)
 		summaries = append(summaries, repSummary{
-			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs,
+			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs, Dips: run.Dips,
 			BestVUs: bv, BestRPS: brps, BestP95: bp95,
 		})
 	}
@@ -98,7 +100,7 @@ func Write(outDir string, rep results.Report) (string, error) {
 	defer f.Close()
 
 	vm := viewModel{
-		Rep: rep, AtSLA: at, Break: br, MaxRPS: maxRPS,
+		Rep: rep, AtSLA: at, Break: br, Dips: rep.DipVUs(), MaxRPS: maxRPS,
 		BestRep: bestRep, BestRepRPS: bestRepRPS, BestVUs: bestVUs, Reps: summaries,
 		JSON:      template.JS(jb),
 		RealThink: rep.RealThinkSec, EstUsers: estUsers, EstLatency: estLat, EstVus: estVus,

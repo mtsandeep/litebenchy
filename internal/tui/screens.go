@@ -5,8 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"litebenchy/internal/creds"
 	"litebenchy/internal/exec"
 )
+
+const liveSampleLimit = 9
 
 func (m Model) viewScreen(width int) string {
 	switch m.screen {
@@ -14,6 +17,10 @@ func (m Model) viewScreen(width int) string {
 		return m.viewWelcome(width)
 	case scrURL:
 		return m.viewURL(width)
+	case scrSavedTargets:
+		return m.viewSavedTargets(width)
+	case scrSaveTarget:
+		return m.viewSaveTarget(width)
 	case scrQueue:
 		return m.viewQueue(width)
 	case scrConnect:
@@ -28,12 +35,16 @@ func (m Model) viewScreen(width int) string {
 		return m.viewPairing(width)
 	case scrWhat:
 		return m.viewWhat(width)
+	case scrRemember:
+		return m.viewRemember(width)
 	case scrProjects:
 		return m.viewProjects(width)
 	case scrProjectPath:
 		return m.viewProjectPath(width)
 	case scrSuite:
 		return m.viewSuite(width)
+	case scrDBLayout:
+		return m.viewDBLayout(width)
 	case scrCustomSuite:
 		return m.viewCustomSuite(width)
 	case scrProfile:
@@ -52,8 +63,30 @@ func (m Model) viewScreen(width int) string {
 
 func (m Model) viewWelcome(width int) string {
 	body := renderChoices(m.choices, m.cursor, width)
-	return renderCard("What are we testing?",
-		"Pick a target. Nothing is deployed until you confirm the plan.",
+	return renderCard("What do you want to benchmark?",
+		"Pick where the target lives. Nothing is deployed until you confirm the plan.",
+		body, width)
+}
+
+func (m Model) viewSavedTargets(width int) string {
+	body := renderChoices(m.choices, m.cursor, width)
+	if m.note != "" {
+		body += "\n\n" + goodStyle.Render("✓ "+m.note)
+	}
+	if m.err != "" {
+		body += "\n\n" + badStyle.Render("✕ "+m.err)
+	}
+	return renderCard("URL targets",
+		"Pick a saved target or start a new one.",
+		body, width)
+}
+
+func (m Model) viewSaveTarget(width int) string {
+	body := m.formBody(width)
+	body += "\n\n" + dimStyle.Render("Auth values include headers, cookies, basic auth, and the pre-auth body.") + "\n" +
+		dimStyle.Render("Stored under your user config directory with user-only permissions.")
+	return renderCard("Save target",
+		"Reuse this URL and its advanced settings next time.",
 		body, width)
 }
 
@@ -61,7 +94,7 @@ func (m Model) viewURL(width int) string {
 	body := m.formBody(width)
 	body += "\n\n" + dimStyle.Render("A GET is sent by default. Select Advanced request options for method, body, and auth.") + "\n" +
 		dimStyle.Render("No app yet? Use LiteBin to deploy the benchmark fixtures, or run one fixture with Docker.")
-	return renderCard("Target an existing URL",
+	return renderCard("Benchmark a URL",
 		"Measure a deployed app through its real proxy, TLS, and CDN.",
 		body, width)
 }
@@ -72,6 +105,9 @@ func (m Model) viewQueue(width int) string {
 		body += "\n\n"
 	}
 	body += renderChoices(m.choices, m.cursor, width)
+	if m.note != "" {
+		body += "\n\n" + goodStyle.Render("✓ "+m.note)
+	}
 	if m.err != "" {
 		body += "\n\n" + badStyle.Render("✕ "+m.err)
 	}
@@ -93,12 +129,30 @@ func (m Model) viewConnect(width int) string {
 func (m Model) viewConnectMode(width int) string {
 	body := labelStyle.Render("SERVER") + "  " + wordmarkStyle.Render(fit(m.server, width-12)) + "\n\n" +
 		renderChoices(m.choices, m.cursor, width)
-	if m.err != "" {
+	if m.busy {
+		body += "\n\n" + accentStyle.Render(m.spin.View()+" validating saved token…")
+	} else if m.err != "" {
 		body += "\n\n" + badStyle.Render("✕ "+m.err)
 	}
 	return renderCard("How do you want to connect?",
-		"Pairing opens the dashboard approval page; a token works if you already have one.",
+		"Reuse a saved token, pair this machine, or paste a token.",
 		body, width)
+}
+
+func (m Model) viewRemember(width int) string {
+	var b strings.Builder
+	b.WriteString(labelStyle.Render("SERVER") + "  " + wordmarkStyle.Render(fit(m.server, width-12)) + "\n")
+	b.WriteString(labelStyle.Render("SCOPE") + "  " + wordmarkStyle.Render(m.who.ScopeValue()) + "\n\n")
+	b.WriteString(renderChoices(m.choices, m.cursor, width))
+	if path, err := creds.Path(); err == nil {
+		b.WriteString("\n\n" + dimStyle.Render("Stored at "+path))
+	}
+	if m.err != "" {
+		b.WriteString("\n\n" + badStyle.Render("✕ "+m.err))
+	}
+	return renderCard("Save this token?",
+		"Saving avoids the browser approval next time; Esc skips it.",
+		b.String(), width)
 }
 
 func (m Model) viewToken(width int) string {
@@ -159,8 +213,8 @@ func (m Model) viewFresh(width int) string {
 	if m.busy {
 		body += "\n\n" + accentStyle.Render(m.spin.View()+" working…")
 	}
-	return renderCard("Fresh VPS",
-		"LiteBin installs Docker and the proxy, creates the admin account, then pairs this machine.",
+	return renderCard("New VPS fast lane",
+		"Install LiteBin and benchmark.",
 		body, width)
 }
 
@@ -177,8 +231,8 @@ func (m Model) viewWhat(width int) string {
 	if m.err != "" {
 		body += "\n\n" + badStyle.Render("✕ "+m.err)
 	}
-	return renderCard("What do you want to run?",
-		"Suite cells are deployed one at a time, measured, and deleted.",
+	return renderCard("What do you want to run on LiteBin?",
+		"Run the fixture suite, or benchmark projects already on the server.",
 		body, width)
 }
 
@@ -210,6 +264,17 @@ func (m Model) viewSuite(width int) string {
 	return renderCard("Which suite?",
 		"One cell at a time. Database cells get a fresh project and volume.",
 		renderChoices(m.choices, m.cursor, width), width)
+}
+
+func (m Model) viewDBLayout(width int) string {
+	body := labelStyle.Render("SUITE") + "  " + wordmarkStyle.Render(m.suiteLabel) + "\n\n" +
+		renderChoices(m.choices, m.cursor, width)
+	if m.err != "" {
+		body += "\n\n" + badStyle.Render("✕ "+m.err)
+	}
+	return renderCard("Read/write layout",
+		"Combined per database is the default. Pick separate cells only when you want each workload isolated.",
+		body, width)
 }
 
 func (m Model) viewCustomSuite(width int) string {
@@ -393,7 +458,7 @@ func (m Model) viewRunning(width int) string {
 	if len(m.samples) == 0 {
 		body += dimStyle.Render("waiting for the first finished VU step…")
 	} else {
-		body += renderSamples(m.samples, m.plan.Profile.SLAms, 8)
+		body += renderSamples(m.samples, m.plan.Profile.SLAms, liveSampleLimit)
 	}
 	body += "\n\n" + accentStyle.Render(m.spin.View()+" running")
 	return renderCard("Plan running", "The controller deploys, warms, measures, reports, and cleans up.", body, width)
@@ -420,6 +485,7 @@ func (m Model) viewResults(width int) string {
 
 	body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %s", "CELL", "AT-SLA", "BREAK", "REPORT")) + "\n")
 	body.WriteString(dimStyle.Render(strings.Repeat("─", min(width-8, 82))) + "\n")
+	hasDips := false
 	for i, r := range m.results {
 		marker := "  "
 		cellStyle := wordmarkStyle
@@ -433,8 +499,21 @@ func (m Model) viewResults(width int) string {
 			continue
 		}
 		at, br := r.Report.Summary()
+		brText := breakLabel(br)
+		if len(r.Report.DipVUs()) > 0 {
+			brText += "*"
+			hasDips = true
+		}
 		body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
-			fmt.Sprintf("%-10.2f %-9s %s", at, breakLabel(br), fit(filepath.Base(r.ReportPath), 32)) + "\n")
+			fmt.Sprintf("%-10.2f %-9s %s", at, brText, fit(filepath.Base(r.ReportPath), 32)) + "\n")
+	}
+	if hasDips {
+		body.WriteString("\n" + dimStyle.Render("* transient dip at a lower VU step; a higher step passed") + "\n")
+	}
+	if m.combinedPath != "" {
+		body.WriteString("\n" + labelStyle.Render("COMBINED REPORT") + "\n")
+		body.WriteString(wordmarkStyle.Render(wrapPath(m.combinedPath, max(20, width-10))) + "\n")
+		body.WriteString(dimStyle.Render("c opens the comparison page.") + "\n")
 	}
 
 	r := m.results[cursor]
@@ -446,6 +525,10 @@ func (m Model) viewResults(width int) string {
 	} else {
 		body.WriteString(wordmarkStyle.Render(wrapPath(r.ReportPath, max(20, width-10))) + "\n")
 		body.WriteString(dimStyle.Render("Enter or o opens it in your default browser."))
+		if dips := r.Report.DipVUs(); len(dips) > 0 {
+			body.WriteString("\n\n" + warnStyle.Render(fmt.Sprintf("! transient dip at %s VUs — a higher VU step passed, so it did not set the break point", ints(dips))) + "\n" +
+				dimStyle.Render("Re-run the cell or inspect the report to confirm the dip was transient."))
+		}
 	}
 	if m.err != "" {
 		body.WriteString("\n\n" + badStyle.Render("✕ "+m.err))
@@ -482,6 +565,8 @@ func (m Model) formBody(width int) string {
 		focused := i == m.focus
 		if m.screen == scrURL && i == urlToggleIndex {
 			b.WriteString(renderToggleField(label, m.urlAdvanced, focused, width))
+		} else if m.screen == scrSaveTarget && i == 1 {
+			b.WriteString(renderToggleFieldText(label, m.saveIncludeAuth, focused, width, "yes", "no"))
 		} else if m.screen == scrURL && m.urlAdvanced && i > urlToggleIndex {
 			b.WriteString(renderCompactField(label, m.inputs[i].View(), focused, width))
 		} else {
@@ -596,6 +681,10 @@ func (m Model) selectedCount() int {
 func fieldHint(label string) string {
 	l := strings.ToLower(label)
 	switch {
+	case strings.Contains(l, "target name"):
+		return "A short name for this saved URL target."
+	case strings.Contains(l, "include auth"):
+		return "Checked saves headers, cookies, basic auth, and the pre-auth body; unchecked keeps them out of the file."
 	case strings.Contains(l, "target url"):
 		return "Full URL; https:// is added if the scheme is missing."
 	case strings.Contains(l, "run label"):
@@ -663,6 +752,10 @@ func renderCompactField(label, value string, focused bool, width int) string {
 }
 
 func renderToggleField(label string, on, focused bool, width int) string {
+	return renderToggleFieldText(label, on, focused, width, "on", "off")
+}
+
+func renderToggleFieldText(label string, on, focused bool, width int, onText, offText string) string {
 	inner := width - 6
 	if inner < 10 {
 		inner = 10
@@ -675,9 +768,9 @@ func renderToggleField(label string, on, focused bool, width int) string {
 	if focused {
 		ls = accentStyle.Bold(true)
 	}
-	box := "[ ] off"
+	box := "[ ] " + offText
 	if on {
-		box = "[x] on"
+		box = "[x] " + onText
 	}
 	if focused {
 		box = accentStyle.Bold(true).Render(box)

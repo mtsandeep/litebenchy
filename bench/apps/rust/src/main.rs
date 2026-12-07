@@ -11,6 +11,7 @@ use sqlx::{
     MySqlPool, PgPool, QueryBuilder, SqlitePool, mysql::MySqlPoolOptions, postgres::PgPoolOptions,
     sqlite::SqlitePoolOptions,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -72,6 +73,14 @@ fn now_ms() -> u128 {
 
 fn env_or(key: &str, def: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| def.to_string())
+}
+
+/// Picks a row that exists in the seeded table so a home-page refresh tests a
+/// different key each time. The counter guarantees consecutive calls differ.
+fn random_item_id() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let k = SEQ.fetch_add(1, Ordering::Relaxed);
+    (now_ms() as u64 + k.wrapping_mul(7919)) % 10_000 + 1
 }
 
 fn compute_work() -> Work {
@@ -146,7 +155,10 @@ async fn home() -> Html<String> {
             facts.push_str(&fact("database", label));
         }
         facts.push_str(&fact("seeded rows", "10,000"));
-        rows.push_str(&row_get("/db?id=42", "read one row from items"));
+        rows.push_str(&row_get(
+            &format!("/db?id={}", random_item_id()),
+            "read one row from items",
+        ));
         rows.push_str(&row_post("/write", "insert one durable row"));
         count = "05";
     }

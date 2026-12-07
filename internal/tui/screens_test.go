@@ -1,14 +1,19 @@
 package tui
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"litebenchy/internal/config"
 	"litebenchy/internal/exec"
 	"litebenchy/internal/litebin"
 	"litebenchy/internal/results"
+	"litebenchy/internal/runner"
 	"litebenchy/internal/suite"
+	targetsstore "litebenchy/internal/targets"
 )
 
 var resultsSample = results.Sample{VUs: 50, RPS: 842.4, P95Ms: 240, MedMs: 48, FailPct: 0.1}
@@ -45,7 +50,7 @@ func TestWizardScreensRender(t *testing.T) {
 				m.screen = scrWelcome
 				m.setupScreen()
 			},
-			want: "What are we testing?",
+			want: "What do you want to benchmark?",
 		},
 		{
 			name: "url",
@@ -54,7 +59,27 @@ func TestWizardScreensRender(t *testing.T) {
 				m.screen = scrURL
 				m.setupScreen()
 			},
-			want: "Target an existing URL",
+			want: "Benchmark a URL",
+		},
+		{
+			name: "saved targets",
+			setup: func(m *Model) {
+				m.path = "url"
+				m.savedTargets = []targetsstore.Saved{{Name: "prod", Target: targetsstore.Target{URL: "https://api.example.com", Method: "POST"}}}
+				m.screen = scrSavedTargets
+				m.setupScreen()
+			},
+			want: "URL targets",
+		},
+		{
+			name: "save target",
+			setup: func(m *Model) {
+				m.path = "url"
+				m.targets = []exec.Target{{URL: "https://api.example.com", Label: "prod"}}
+				m.screen = scrSaveTarget
+				m.setupScreen()
+			},
+			want: "Save target",
 		},
 		{
 			name: "queue",
@@ -134,7 +159,18 @@ func TestWizardScreensRender(t *testing.T) {
 				m.screen = scrWhat
 				m.setupScreen()
 			},
-			want: "Existing LiteBin projects",
+			want: "Benchmark existing projects",
+		},
+		{
+			name: "remember",
+			setup: func(m *Model) {
+				m.path = "litebin"
+				m.server = "https://bench.example.com"
+				m.who = admin
+				m.screen = scrRemember
+				m.setupScreen()
+			},
+			want: "Save this token?",
 		},
 		{
 			name: "projects",
@@ -165,6 +201,17 @@ func TestWizardScreensRender(t *testing.T) {
 				m.setupScreen()
 			},
 			want: "Which suite?",
+		},
+		{
+			name: "db layout",
+			setup: func(m *Model) {
+				m.path = "litebin"
+				m.suiteScope = "tableB"
+				m.suiteLabel = "Table B"
+				m.screen = scrDBLayout
+				m.setupScreen()
+			},
+			want: "Read/write layout",
 		},
 		{
 			name: "custom suite",
@@ -246,13 +293,13 @@ func TestCustomSuiteBuildAndCounts(t *testing.T) {
 	m.initCustomSuite()
 
 	deployments, runs := m.customCounts()
+	if deployments != 20 || runs != 35 {
+		t.Fatalf("combined-by-default custom counts = %d deployments / %d runs", deployments, runs)
+	}
+	m.customCombine = false
+	deployments, runs = m.customCounts()
 	if deployments != 35 || runs != 35 {
 		t.Fatalf("separate custom counts = %d deployments / %d runs", deployments, runs)
-	}
-	m.customCombine = true
-	deployments, runs = m.customCounts()
-	if deployments != 20 || runs != 35 {
-		t.Fatalf("combined custom counts = %d deployments / %d runs", deployments, runs)
 	}
 
 	m.customStacks = map[string]bool{"go": true}
@@ -279,27 +326,97 @@ func TestCustomSuiteBuildAndCounts(t *testing.T) {
 	}
 }
 
-func TestCombinedSuiteSelection(t *testing.T) {
+func TestSaveTargetAuthToggle(t *testing.T) {
+	m := baseModel()
+	m.path = "url"
+	m.targets = []exec.Target{{URL: "https://api.example.com", Label: "prod"}}
+	m.screen = scrSaveTarget
+	m.setupScreen()
+	m.focus = 1
+	m.applyFocus()
+
+	out := m.View()
+	if !strings.Contains(out, "[ ] no") {
+		t.Fatalf("auth toggle should start unchecked:\n%s", out)
+	}
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	got := next.(Model)
+	if !got.saveIncludeAuth {
+		t.Fatal("space should toggle auth values on")
+	}
+	out = got.View()
+	if !strings.Contains(out, "[x] yes") {
+		t.Fatalf("auth toggle should be checked:\n%s", out)
+	}
+}
+
+func TestSavedTargetLoadsAdvanced(t *testing.T) {
+	m := baseModel()
+	m.path = "url"
+	m.savedTargets = []targetsstore.Saved{{
+		Name: "prod-api",
+		Target: targetsstore.Target{
+			URL: "https://api.example.com/items", Label: "prod", Method: "POST", Body: `{"x":1}`,
+			Headers: []string{"Authorization: Bearer t"}, PreAuthMethod: "POST",
+		},
+	}}
+	m.screen = scrSavedTargets
+	m.setupScreen()
+	m.cursor = 1
+
+	next, _ := m.choose()
+	got := next.(Model)
+	if got.urlDraft != "https://api.example.com/items" || got.labelDraft != "prod" {
+		t.Fatalf("loaded drafts = %q / %q", got.urlDraft, got.labelDraft)
+	}
+	if !got.urlAdvanced || got.urlAdv.Method != "POST" || got.urlAdv.PreAuthMethod != "POST" {
+		t.Fatalf("advanced = %v %+v", got.urlAdvanced, got.urlAdv)
+	}
+	if got.urlAdv.Headers != "Authorization: Bearer t" {
+		t.Fatalf("headers = %q", got.urlAdv.Headers)
+	}
+}
+
+func TestSuiteLayoutSelection(t *testing.T) {
 	m := baseModel()
 	m.path = "litebin"
 	m.screen = scrSuite
 	m.setupScreen()
-	m.cursor = 4
+	m.cursor = 1 // Table B
 
 	next, _ := m.choose()
-	got := next.(Model)
-	if len(got.cells) != 20 {
-		t.Fatalf("combined cells = %d, want 20 deployments", len(got.cells))
+	layout := next.(Model)
+	if layout.screen != scrDBLayout || layout.suiteScope != "tableB" {
+		t.Fatalf("layout screen = %v scope=%q", layout.screen, layout.suiteScope)
+	}
+
+	if !strings.Contains(layout.choices[0].Title, "Combined") {
+		t.Fatalf("top layout choice = %q, want combined first", layout.choices[0].Title)
+	}
+
+	layout.cursor = 0 // combined (default)
+	next, _ = layout.choose()
+	combined := next.(Model)
+	if len(combined.cells) != 3 {
+		t.Fatalf("combined cells = %d, want 3 deployments", len(combined.cells))
 	}
 	runs := 0
-	for _, c := range got.cells {
+	for _, c := range combined.cells {
 		runs += c.Runs()
 	}
-	if runs != 35 {
-		t.Fatalf("combined runs = %d, want 35", runs)
+	if runs != 6 {
+		t.Fatalf("combined runs = %d, want 6", runs)
 	}
-	if got.suiteLabel != "All stacks × all DBs (combined)" {
-		t.Fatalf("suite label = %q", got.suiteLabel)
+	if combined.suiteLabel != "Table B (combined)" {
+		t.Fatalf("combined label = %q", combined.suiteLabel)
+	}
+
+	layout.cursor = 1 // separate
+	next, _ = layout.choose()
+	separate := next.(Model)
+	if len(separate.cells) != 6 || separate.suiteLabel != "Table B" {
+		t.Fatalf("separate cells=%d label=%q", len(separate.cells), separate.suiteLabel)
 	}
 }
 
@@ -410,6 +527,27 @@ func TestAdvancedRequestIncludesMethodAndBody(t *testing.T) {
 	}
 }
 
+func TestRenderSamplesPreservesRepAndSeparatesCells(t *testing.T) {
+	rows := []sampleRow{
+		{Cell: "a", Event: runner.Event{Rep: 1, Sample: &results.Sample{VUs: 10, RPS: 11, MedMs: 1, P95Ms: 2, P99Ms: 3}}},
+		{Cell: "a", Event: runner.Event{Rep: 2, Sample: &results.Sample{VUs: 20, RPS: 12, MedMs: 1, P95Ms: 2, P99Ms: 3}}},
+		{Cell: "b", Event: runner.Event{Rep: 1, Sample: &results.Sample{VUs: 10, RPS: 21, MedMs: 1, P95Ms: 2, P99Ms: 3}}},
+	}
+
+	out := renderSamples(rows, 1000, 8)
+	for _, want := range []string{"  1   ", "  2   ", "11.00", "12.00", "21.00"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("samples missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "  0   ") {
+		t.Fatalf("rep 0 should not appear:\n%s", out)
+	}
+	if !strings.Contains(out, "\n\n") {
+		t.Fatalf("new cell group should be separated by a blank line:\n%s", out)
+	}
+}
+
 func TestRunningStageLine(t *testing.T) {
 	m := baseModel()
 	m.path = "litebin"
@@ -427,6 +565,60 @@ func TestRunningStageLine(t *testing.T) {
 		if strings.Contains(out, unwanted) {
 			t.Fatalf("running screen should not show %q:\n%s", unwanted, out)
 		}
+	}
+}
+
+func TestResultsMarksTransientDip(t *testing.T) {
+	rep := sampleReport()
+	rep.Runs[0].BreakVUs = 0
+	rep.Runs[0].Dips = []int{25}
+	rep.Runs[0].AtSLARPS = 74.13
+
+	m := baseModel()
+	m.screen = scrResults
+	m.results = []exec.Result{{Cell: "go:postgres:write", Report: rep, ReportPath: "results/dip.html"}}
+	m.resultCursor = 0
+
+	out := m.View()
+	for _, want := range []string{"clean*", "transient dip at 25 VUs", "higher VU step passed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("dip marker missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestResultsCombinedReport(t *testing.T) {
+	m := baseModel()
+	m.screen = scrResults
+	m.results = []exec.Result{
+		{Cell: "one", Report: sampleReport(), ReportPath: "results/one.html"},
+		{Cell: "two", Report: sampleReport(), ReportPath: "results/two.html"},
+	}
+	m.combinedPath = "results/litebenchy-summary.html"
+
+	out := m.View()
+	for _, want := range []string{"COMBINED REPORT", "litebenchy-summary.html", "c opens the comparison page"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("combined result page missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunDoneWritesCombinedReport(t *testing.T) {
+	m := baseModel()
+	m.cfg.OutDir = t.TempDir()
+	m.screen = scrRunning
+
+	next, _ := m.Update(runDoneMsg{results: []exec.Result{
+		{Cell: "one", Report: sampleReport(), ReportPath: "results/one.html"},
+		{Cell: "two", Report: sampleReport(), ReportPath: "results/two.html"},
+	}})
+	got := next.(Model)
+	if got.combinedPath == "" {
+		t.Fatal("combined report path was not set")
+	}
+	if _, err := os.Stat(got.combinedPath); err != nil {
+		t.Fatalf("combined report missing: %v", err)
 	}
 }
 
@@ -448,6 +640,39 @@ func TestResultsSelectedReport(t *testing.T) {
 	}
 	if strings.Contains(out, "results/litebenchy-one.html") {
 		t.Fatalf("unselected full path should not be shown:\n%s", out)
+	}
+}
+
+func TestConnectModeShowsSavedToken(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.server = "https://bench.example.com"
+	m.hasSaved = true
+	m.savedScope = "admin"
+	m.screen = scrConnectMode
+	m.setupScreen()
+
+	out := m.View()
+	for _, want := range []string{"Use saved token", "Forget saved token", "scope admin"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("saved-token connect mode missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestValidatedTokenOffersSave(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.screen = scrToken
+	m.maybeSaveToken = true
+
+	next, _ := m.Update(validatedMsg{
+		meta: litebin.Meta{Domain: "bench.example.com"},
+		who:  litebin.Whoami{Kind: "token", Scope: ptrString("admin")},
+	})
+	got := next.(Model)
+	if got.screen != scrRemember {
+		t.Fatalf("screen = %v, want remember", got.screen)
 	}
 }
 

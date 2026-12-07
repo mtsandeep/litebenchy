@@ -236,14 +236,12 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 			run.Samples = append(run.Samples, sample)
 			emit(Event{Phase: "done", Rep: r, Reps: cfg.Reps, VUs: vus, Sample: &sample})
 		}
-		run.AtSLARPS, run.BreakVUs = derive(run.Samples, cfg.SLAms)
+		run.AtSLARPS, run.BreakVUs, run.Dips = derive(run.Samples, cfg.SLAms)
 		rep.Runs = append(rep.Runs, run)
 	}
 	return rep, nil
 }
 
-// derive computes the max RPS whose p95 is within SLA (the usable capacity) and
-// the first VU step that breaches SLA or shows failures (the break point).
 // resolveK6 returns the k6 executable to use. An explicit path wins; otherwise
 // a k6 binary next to litebenchy (or in a sibling bin/ directory) is preferred
 // over PATH, so a portable release works with no flags.
@@ -281,17 +279,41 @@ func resolveK6(configured string) (string, error) {
 	return "", errors.New("k6 is required but was not found. Download k6 from https://github.com/grafana/k6/releases, put k6 next to litebenchy (or in a bin/ folder beside it), or pass --k6 /path/to/k6")
 }
 
-func derive(samples []results.Sample, slaMs int) (atSLA float64, breakVUs int) {
+// derive computes the max RPS whose p95 is within SLA (the usable capacity) and
+// the break point. A lower VU step that transiently breaches SLA is ignored if
+// a higher VU step recovers and stays within SLA; the break is the lowest
+// failing step above the highest passing step. If the highest tested step
+// passes, the run is clean (break 0).
+func derive(samples []results.Sample, slaMs int) (atSLA float64, breakVUs int, dips []int) {
+	highestGood, highestVU := 0, 0
 	for _, s := range samples {
+		if s.VUs > highestVU {
+			highestVU = s.VUs
+		}
 		if s.P95Ms <= float64(slaMs) && s.FailPct < 5 {
 			if s.RPS > atSLA {
 				atSLA = s.RPS
 			}
-		} else if breakVUs == 0 {
+			if s.VUs > highestGood {
+				highestGood = s.VUs
+			}
+		}
+	}
+	for _, s := range samples {
+		bad := s.P95Ms > float64(slaMs) || s.FailPct >= 5
+		if !bad {
+			continue
+		}
+		if s.VUs < highestGood {
+			dips = append(dips, s.VUs)
+			continue
+		}
+		if s.VUs > highestGood && (breakVUs == 0 || s.VUs < breakVUs) {
 			breakVUs = s.VUs
 		}
 	}
-	return atSLA, breakVUs
+	sort.Ints(dips)
+	return atSLA, breakVUs, dips
 }
 
 func round(f float64, places int) float64 {

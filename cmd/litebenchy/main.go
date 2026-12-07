@@ -13,10 +13,15 @@ import (
 	"litebenchy/internal/config"
 	"litebenchy/internal/report"
 	"litebenchy/internal/runner"
+	"litebenchy/internal/suite"
 	"litebenchy/internal/tui"
 )
 
+// version is overridden at release time with -X main.version=<tag>.
+var version = "dev"
+
 func main() {
+	suite.ImageVersion = version
 	cfg := config.Default()
 	var vusRaw string
 

@@ -71,7 +71,7 @@ func liveBest(samples []runner.Event, slaMs int) string {
 	return fmt.Sprintf("best so far: %.2f rps @ %d VUs (p95 <= %d ms)", best, bestVUs, slaMs)
 }
 
-func renderSamples(samples []runner.Event, slaMs, limit int) string {
+func renderSamples(samples []sampleRow, slaMs, limit int) string {
 	var b strings.Builder
 	b.WriteString("  rep  VUs    RPS     med     p95     p99     fail\n")
 	b.WriteString("  ─────────────────────────────────────────────────\n")
@@ -83,11 +83,17 @@ func renderSamples(samples []runner.Event, slaMs, limit int) string {
 	if len(samples) > limit {
 		start = len(samples) - limit
 	}
-	for _, ev := range samples[start:] {
+	lastCell := ""
+	for _, row := range samples[start:] {
+		ev := row.Event
 		s := ev.Sample
 		if s == nil {
 			continue
 		}
+		if lastCell != "" && row.Cell != lastCell {
+			b.WriteString("\n")
+		}
+		lastCell = row.Cell
 		b.WriteString(fmt.Sprintf("  %-4d %-6d %-7.2f %-7.1f %-7.1f %-7.1f %.2f%%\n",
 			ev.Rep, s.VUs, s.RPS, s.MedMs, s.P95Ms, s.P99Ms, s.FailPct))
 	}

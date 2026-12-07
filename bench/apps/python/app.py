@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
+import random
 import sys
 from pathlib import Path
 import time
@@ -73,7 +74,7 @@ def home_html() -> str:
             icons += f'<span class="plus">+</span>' + icon_span(slug, label)
             facts += fact("database", label)
         facts += fact("seeded rows", "10,000")
-        rows += row_get("/db?id=42", "read one row from items")
+        rows += row_get(f"/db?id={random.randint(1, ROWS)}", "read one row from items")
         rows += row_post("/write", "insert one durable row")
         count = "05"
 

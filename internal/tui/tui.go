@@ -17,10 +17,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"litebenchy/internal/config"
+	"litebenchy/internal/creds"
 	"litebenchy/internal/exec"
 	"litebenchy/internal/litebin"
+	"litebenchy/internal/report"
 	"litebenchy/internal/runner"
 	"litebenchy/internal/suite"
+	"litebenchy/internal/targets"
 )
 
 type screen int
@@ -31,6 +34,8 @@ const urlToggleIndex = 2
 const (
 	scrWelcome screen = iota
 	scrURL
+	scrSavedTargets
+	scrSaveTarget
 	scrQueue
 	scrConnect
 	scrConnectMode
@@ -38,9 +43,11 @@ const (
 	scrFresh
 	scrPairing
 	scrWhat
+	scrRemember
 	scrProjects
 	scrProjectPath
 	scrSuite
+	scrDBLayout
 	scrCustomSuite
 	scrProfile
 	scrCustomProfile
@@ -79,6 +86,11 @@ type customItem struct {
 	group string
 	key   string
 	label string
+}
+
+type sampleRow struct {
+	Cell  string
+	Event runner.Event
 }
 
 // advDraft holds the optional request options shown by the URL form toggle.
@@ -141,6 +153,11 @@ type Model struct {
 	meta   litebin.Meta
 	who    litebin.Whoami
 
+	hasSaved       bool
+	savedToken     string
+	savedScope     string
+	maybeSaveToken bool
+
 	pairing       bool
 	pairCancel    context.CancelFunc
 	pairEvents    chan tea.Msg
@@ -154,12 +171,19 @@ type Model struct {
 	urlAdv      advDraft
 	targets     []exec.Target
 
+	savedTargets      []targets.Saved
+	saveTargetName    string
+	saveIncludeAuth   bool
+	saveOverwriteName string
+	note              string
+
 	projects      []litebin.Project
 	selected      map[string]bool
 	projectPath   string
 	projectMethod string
 
 	cells      []suite.Cell
+	suiteScope string
 	suiteLabel string
 	profile    suite.Profile
 	plan       exec.Plan
@@ -175,9 +199,10 @@ type Model struct {
 	startTime    time.Time
 	now          time.Time
 	current      exec.Event
-	samples      []runner.Event
+	samples      []sampleRow
 	results      []exec.Result
 	resultCursor int
+	combinedPath string
 	runErr       error
 }
 
@@ -188,7 +213,8 @@ func New(cfg config.Config) Model {
 
 	m := Model{
 		cfg: cfg, width: 100, height: 30,
-		spin: sp, now: time.Now(),
+		spin:     sp,
+		now:      time.Now(),
 		urlAdv:   advDraft{Method: "GET", PreAuthMethod: "GET"},
 		selected: map[string]bool{}, projectPath: "/", projectMethod: "GET",
 	}
@@ -221,7 +247,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		switch m.screen {
-		case scrWelcome, scrWhat, scrSuite, scrProfile, scrQueue, scrConnectMode:
+		case scrWelcome, scrWhat, scrSuite, scrDBLayout, scrProfile, scrQueue, scrConnectMode, scrSavedTargets:
 			switch key {
 			case "up", "k":
 				if m.cursor > 0 {
@@ -237,10 +263,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.screen == scrQueue {
 					return m.removeLastTarget()
 				}
+				if m.screen == scrSavedTargets && m.cursor > 0 {
+					return m.deleteSavedTarget()
+				}
 			case "esc":
 				if m.screen != scrWelcome {
 					m.back()
 				}
+			}
+		case scrRemember:
+			switch key {
+			case "up", "k":
+				if m.cursor > 0 {
+					m.cursor--
+				}
+			case "down", "j":
+				if m.cursor < len(m.choices)-1 {
+					m.cursor++
+				}
+			case "enter":
+				return m.choose()
+			case "esc":
+				m.finishAuth()
+				return m, nil
 			}
 		case scrProjects:
 			switch key {
@@ -259,7 +304,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "esc":
 				m.back()
 			}
-		case scrURL, scrConnect, scrToken, scrFresh, scrProjectPath, scrCustomProfile:
+		case scrURL, scrSaveTarget, scrConnect, scrToken, scrFresh, scrProjectPath, scrCustomProfile:
 			// With advanced options collapsed, Enter on the label submits; use
 			// Tab/Down to reach the toggle.
 			if m.screen == scrURL && !m.urlAdvanced && key == "enter" && m.focus == 1 {
@@ -280,6 +325,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case "shift+tab", "up":
 					m.focus = (m.focus - 1 + len(m.inputs)) % len(m.inputs)
+					m.applyFocus()
+					return m, nil
+				case "esc":
+					m.back()
+				}
+				return m, nil
+			}
+			if m.screen == scrSaveTarget && m.focus == 1 {
+				switch key {
+				case " ", "left", "right":
+					m.saveIncludeAuth = !m.saveIncludeAuth
+					return m, nil
+				case "enter":
+					return m.submitForm()
+				case "tab", "down", "shift+tab", "up":
+					m.focus = 0
 					m.applyFocus()
 					return m, nil
 				case "esc":
@@ -359,6 +420,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "enter", "o":
 				return m.openSelectedReport()
+			case "c":
+				if m.combinedPath != "" {
+					if err := openReport(m.combinedPath); err != nil {
+						m.err = "could not open combined report: " + err.Error()
+					} else {
+						m.err = ""
+					}
+				}
 			case "n":
 				return m.newRun()
 			case "q", "esc":
@@ -391,7 +460,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.meta, m.who = msg.meta, msg.who
 		m.err = ""
 		wasAuth := m.screen == scrPairing || m.screen == scrToken
-		m.goTo(scrWhat)
+		if m.maybeSaveToken {
+			m.maybeSaveToken = false
+			m.goTo(scrRemember)
+		} else {
+			m.goTo(scrWhat)
+		}
 		if wasAuth {
 			m.history = []screen{scrWelcome}
 		}
@@ -445,7 +519,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runEventMsg:
 		m.current = msg.ev
 		if msg.ev.Sample != nil {
-			m.samples = append(m.samples, runner.Event{Sample: msg.ev.Sample})
+			m.samples = append(m.samples, sampleRow{
+				Cell:  msg.ev.Cell,
+				Event: runner.Event{Rep: msg.ev.Rep, Sample: msg.ev.Sample},
+			})
 		}
 		return m, readNext(m.events)
 
@@ -462,6 +539,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.runErr = msg.err
 		m.err = ""
+		m.combinedPath = ""
+		if len(msg.results) > 1 {
+			entries := make([]report.CombinedEntry, 0, len(msg.results))
+			for _, r := range msg.results {
+				entries = append(entries, report.CombinedEntry{
+					Cell: r.Cell, ReportPath: r.ReportPath, Report: r.Report, Err: r.Err,
+				})
+			}
+			if path, err := report.WriteCombined(m.cfg.OutDir, entries); err == nil {
+				m.combinedPath = path
+			} else {
+				m.err = "combined report: " + err.Error()
+			}
+		}
 		m.screen = scrResults
 		return m, nil
 	}
@@ -495,13 +586,13 @@ func (m Model) View() string {
 func (m *Model) modeLabel() string {
 	switch m.path {
 	case "url":
-		return "existing URL"
+		return "URL benchmark"
 	case "project":
-		return "LiteBin project"
+		return "LiteBin benchmark"
 	case "litebin":
-		return "LiteBin server"
+		return "LiteBin benchmark"
 	case "fresh":
-		return "fresh VPS"
+		return "LiteBin setup"
 	default:
 		return ""
 	}
@@ -521,19 +612,19 @@ func (m *Model) steps() ([]string, int) {
 	switch m.path {
 	case "url":
 		return []string{"Target", "Queue", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrURL: 0, scrQueue: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+			scrSavedTargets: 0, scrURL: 0, scrQueue: 1, scrSaveTarget: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
 		})
 	case "project":
 		return []string{"Connect", "Project", "Target", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrProjects: 1, scrURL: 2, scrProjectPath: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrRemember: 0, scrProjects: 1, scrURL: 2, scrProjectPath: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
 		})
 	case "litebin":
 		return []string{"Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrSuite: 1, scrCustomSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrRemember: 0, scrSuite: 1, scrDBLayout: 1, scrCustomSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
 		})
 	case "fresh":
 		return []string{"Install", "Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrSuite: 2, scrCustomSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrRemember: 2, scrSuite: 2, scrDBLayout: 2, scrCustomSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
 		})
 	default:
 		return []string{"Start"}, 0
@@ -549,8 +640,12 @@ func screenStep(s screen, steps map[screen]int) int {
 
 func (m Model) footerHints() string {
 	switch m.screen {
-	case scrWelcome, scrWhat, scrSuite, scrProfile, scrConnectMode:
+	case scrWelcome, scrWhat, scrSuite, scrDBLayout, scrProfile, scrConnectMode:
 		return "↑↓ move   enter select   esc back   ctrl+c quit"
+	case scrRemember:
+		return "↑↓ move   enter select   esc skip   ctrl+c quit"
+	case scrSavedTargets:
+		return "↑↓ move   enter load   d delete   esc back   ctrl+c quit"
 	case scrQueue:
 		return "↑↓ move   enter select   d remove last   esc back   ctrl+c quit"
 	case scrProjects:
@@ -561,6 +656,8 @@ func (m Model) footerHints() string {
 		return "enter open approval page   esc cancel   ctrl+c cancel"
 	case scrURL:
 		return "tab next   space toggles advanced   enter continue   esc back   ctrl+c quit"
+	case scrSaveTarget:
+		return "tab next   space toggles auth values   enter save   esc back"
 	case scrConnect, scrToken, scrFresh, scrProjectPath, scrCustomProfile:
 		return "tab next   shift+tab prev   enter continue   esc back   ctrl+c quit"
 	case scrReview:
@@ -568,7 +665,7 @@ func (m Model) footerHints() string {
 	case scrRunning:
 		return "ctrl+c abort + cleanup"
 	case scrResults:
-		return "↑↓ select   enter/o open report   n new run   q quit"
+		return "↑↓ select   enter/o report   c combined   n new run   q quit"
 	default:
 		return "ctrl+c quit"
 	}
@@ -609,6 +706,33 @@ func (m *Model) back() {
 	m.setupScreen()
 }
 
+func (m *Model) loadSavedCredential(server string) {
+	m.hasSaved, m.savedToken, m.savedScope = false, "", ""
+	store, err := creds.Load()
+	if err != nil {
+		return
+	}
+	if server == "" {
+		if m.server == "" && store.LastServer != "" {
+			m.server = store.LastServer
+		}
+		server = m.server
+	}
+	if e, ok := store.Get(server); ok {
+		m.hasSaved = true
+		m.savedToken = e.Token
+		m.savedScope = e.Scope
+	}
+}
+
+func (m *Model) finishAuth() {
+	m.screen = scrWhat
+	m.history = []screen{scrWelcome}
+	m.err = ""
+	m.cursor = 0
+	m.setupScreen()
+}
+
 func (m *Model) newRun() (tea.Model, tea.Cmd) {
 	cfg := m.cfg
 	*m = New(cfg)
@@ -621,9 +745,9 @@ func (m *Model) setupScreen() {
 	switch m.screen {
 	case scrWelcome:
 		m.choices = []choice{
-			{Title: "Existing URL", Desc: "I already have an app behind a URL"},
-			{Title: "LiteBin server", Desc: "Deploy the benchmark fixtures, or use existing projects"},
-			{Title: "Fresh VPS", Desc: "Install LiteBin first, then run the suite"},
+			{Title: "Benchmark a URL", Desc: "Use an app that is already deployed and reachable"},
+			{Title: "Benchmark on LiteBin", Desc: "Use an already installed LiteBin and benchmark on it."},
+			{Title: "New VPS fast lane", Desc: "Install LiteBin and benchmark."},
 		}
 	case scrURL:
 		labels := []string{"Target URL", "Run label", "Advanced request options (space toggles)"}
@@ -637,18 +761,55 @@ func (m *Model) setupScreen() {
 				m.urlAdv.Basic, m.urlAdv.PreAuthURL, m.urlAdv.PreAuthMethod, m.urlAdv.PreAuthBody, m.urlAdv.Hosts)
 		}
 		m.setForm(labels, values, -1)
+	case scrSavedTargets:
+		m.choices = []choice{{Title: "+ New target", Desc: "Configure a URL from scratch"}}
+		for _, saved := range m.savedTargets {
+			method := saved.Target.Method
+			if method == "" {
+				method = "GET"
+			}
+			m.choices = append(m.choices, choice{
+				Title: saved.Name,
+				Desc:  method + " " + saved.Target.URL,
+			})
+		}
+	case scrSaveTarget:
+		name := m.saveTargetName
+		if name == "" && len(m.targets) > 0 {
+			name = m.targets[len(m.targets)-1].Label
+		}
+		m.setForm([]string{"Target name", "Include auth values"},
+			[]string{name, toggleText(m.saveIncludeAuth)}, -1)
 	case scrQueue:
 		if len(m.targets) > 0 {
 			m.choices = append(m.choices, choice{Title: fmt.Sprintf("Continue with %d target(s)", len(m.targets)), Desc: "Choose a load profile next"})
 		}
 		m.choices = append(m.choices, choice{Title: "Add another target", Desc: "Queue another URL; targets run one after another"})
+		if len(m.targets) > 0 {
+			m.choices = append(m.choices, choice{Title: "Save last target as…", Desc: "Name it and reuse the URL plus advanced settings"})
+		}
 
 	case scrConnect:
 		m.setForm([]string{"LiteBin server URL"}, []string{m.server}, -1)
 	case scrConnectMode:
+		if m.hasSaved {
+			desc := "Saved on this machine"
+			if m.savedScope != "" {
+				desc += " · scope " + m.savedScope
+			}
+			m.choices = append(m.choices, choice{Title: "Use saved token", Desc: desc})
+		}
+		m.choices = append(m.choices,
+			choice{Title: "Pair this machine", Desc: "Open the browser, approve this client, and pick the token scope"},
+			choice{Title: "Paste an admin token", Desc: "Use a token you already created in the dashboard"},
+		)
+		if m.hasSaved {
+			m.choices = append(m.choices, choice{Title: "Forget saved token", Desc: "Remove it from this machine"})
+		}
+	case scrRemember:
 		m.choices = []choice{
-			{Title: "Pair this machine", Desc: "Open the browser, approve this client, and pick the token scope"},
-			{Title: "Paste an admin token", Desc: "Use a token you already created in the dashboard"},
+			{Title: "Save token for next time", Desc: "Stored under your user config directory with user-only permissions"},
+			{Title: "Don't save", Desc: "You will need to pair or paste a token next time"},
 		}
 	case scrToken:
 		m.setForm([]string{"Admin token"}, []string{m.token}, 0)
@@ -656,8 +817,8 @@ func (m *Model) setupScreen() {
 		m.setForm([]string{"LiteBin server URL"}, []string{m.server}, -1)
 	case scrWhat:
 		m.choices = []choice{
-			{Title: "Benchmark suite", Desc: "Deploy the fixture images, run the cells, delete each one"},
-			{Title: "Existing LiteBin projects", Desc: "Benchmark apps already deployed on this server"},
+			{Title: "Run the fixture suite", Desc: "Deploy the fixture images, run the cells, delete each one"},
+			{Title: "Benchmark existing projects", Desc: "Benchmark apps already deployed on this server"},
 		}
 	case scrProjects:
 		m.buildProjectChoices()
@@ -676,8 +837,15 @@ func (m *Model) setupScreen() {
 			{Title: "Table B — DB reads + writes", Desc: "Go × SQLite / MySQL / Postgres, read and write", Tag: "6 cells"},
 			{Title: "All A + B", Desc: "Stacks plus database reads and writes", Tag: "11 cells"},
 			{Title: "All stacks × all DBs", Desc: "Every stack against every database, read + write", Tag: "35 cells"},
-			{Title: "All stacks × all DBs — combined", Desc: "One deployment per stack × DB; read then write in the same container", Tag: "20 deploys · 35 runs"},
 			{Title: "Custom matrix", Desc: "Pick exactly which stacks, databases, and modes to run", Tag: "build your own"},
+		}
+	case scrDBLayout:
+		separate, combined := suiteVariants(m.suiteScope)
+		sd, sr := cellStats(separate)
+		cd, cr := cellStats(combined)
+		m.choices = []choice{
+			{Title: "Combined per database", Desc: "One container per stack × DB; read then write", Tag: fmt.Sprintf("%d runs · %d deploys", cr, cd)},
+			{Title: "Separate read/write cells", Desc: "Each workload gets a fresh container and volume", Tag: fmt.Sprintf("%d runs · %d deploys", sr, sd)},
 		}
 	case scrProfile:
 		profs := suite.Profiles()
@@ -875,6 +1043,52 @@ func (m Model) removeLastTarget() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) loadSavedTargets() {
+	list, err := targets.Load()
+	if err != nil {
+		m.err = "could not load saved targets: " + err.Error()
+		m.savedTargets = nil
+		return
+	}
+	m.savedTargets = list
+}
+
+func (m *Model) loadTarget(t targets.Target) {
+	m.urlDraft, m.labelDraft = t.URL, t.Label
+	method := t.Method
+	if method == "" {
+		method = "GET"
+	}
+	preMethod := t.PreAuthMethod
+	if preMethod == "" {
+		preMethod = "GET"
+	}
+	m.urlAdv = advDraft{
+		Method: method, Body: t.Body, Headers: joinList(t.Headers), Cookies: joinList(t.Cookies),
+		Basic: t.Basic, PreAuthURL: t.PreAuthURL, PreAuthMethod: preMethod,
+		PreAuthBody: t.PreAuthBody, Hosts: joinList(t.Hosts),
+	}
+	m.urlAdvanced = method != "GET" || t.Body != "" || len(t.Headers) > 0 || len(t.Cookies) > 0 ||
+		t.Basic != "" || t.PreAuthURL != "" || len(t.Hosts) > 0
+	m.err = ""
+}
+
+func (m Model) deleteSavedTarget() (tea.Model, tea.Cmd) {
+	if m.cursor <= 0 || m.cursor > len(m.savedTargets) {
+		return m, nil
+	}
+	name := m.savedTargets[m.cursor-1].Name
+	if err := targets.Delete(name); err != nil {
+		m.err = "could not delete saved target: " + err.Error()
+		return m, nil
+	}
+	m.loadSavedTargets()
+	m.cursor = 0
+	m.setupScreen()
+	m.note = "deleted target " + name
+	return m, nil
+}
+
 func (m *Model) resetURLDraft() {
 	m.urlDraft, m.labelDraft = "", ""
 	m.urlAdvanced = false
@@ -949,11 +1163,16 @@ func (m *Model) initCustomSuite() {
 		m.customModes[mode] = true
 	}
 	m.customHello = true
-	m.customCombine = false
+	m.customCombine = true
 }
 
 func (m *Model) customItems() []customItem {
 	items := make([]customItem, 0, len(suite.Stacks)+len(suite.DBs)+len(suite.Modes)+2)
+	// Combined read+write is the default, so keep it first.
+	items = append(items,
+		customItem{group: "OPTIONS", key: "combine", label: "Combine read+write in one deployment"},
+		customItem{group: "OPTIONS", key: "hello", label: "Include no-database /hello cells"},
+	)
 	for _, s := range suite.Stacks {
 		items = append(items, customItem{group: "STACKS", key: s, label: s})
 	}
@@ -963,10 +1182,6 @@ func (m *Model) customItems() []customItem {
 	for _, mode := range suite.Modes {
 		items = append(items, customItem{group: "MODES", key: mode, label: mode})
 	}
-	items = append(items,
-		customItem{group: "OPTIONS", key: "combine", label: "Combine read+write in one deployment"},
-		customItem{group: "OPTIONS", key: "hello", label: "Include no-database /hello cells"},
-	)
 	return items
 }
 
@@ -1082,6 +1297,41 @@ func (m Model) buildCustomSuite() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func suiteVariants(scope string) (separate, combined []suite.Cell) {
+	switch scope {
+	case "tableB":
+		return suite.TableB(), suite.CombinedTableB()
+	case "all":
+		return suite.All(), suite.CombinedAll()
+	case "full":
+		return suite.AllStacksAllDBs(), suite.CombinedAllStacksAllDBs()
+	}
+	return nil, nil
+}
+
+func cellStats(cells []suite.Cell) (deploys, runs int) {
+	deploys = len(cells)
+	for _, c := range cells {
+		runs += c.Runs()
+	}
+	return deploys, runs
+}
+
+func (m *Model) buildSuite(combined bool) {
+	base := strings.TrimSuffix(m.suiteLabel, " (combined)")
+	if combined {
+		m.suiteLabel = base + " (combined)"
+	} else {
+		m.suiteLabel = base
+	}
+	separate, comb := suiteVariants(m.suiteScope)
+	if combined {
+		m.cells = comb
+	} else {
+		m.cells = separate
+	}
+}
+
 func (m Model) choose() (tea.Model, tea.Cmd) {
 	switch m.screen {
 	case scrWelcome:
@@ -1089,21 +1339,70 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 		case 0:
 			m.path = "url"
 			m.targets = nil
-			m.goTo(scrURL)
+			m.note = ""
+			m.loadSavedTargets()
+			if len(m.savedTargets) > 0 {
+				m.goTo(scrSavedTargets)
+			} else {
+				m.goTo(scrURL)
+			}
 		case 1:
 			m.path = "litebin"
+			m.loadSavedCredential("")
 			m.goTo(scrConnect)
 		case 2:
 			m.path = "fresh"
 			m.goTo(scrFresh)
 		}
+	case scrSavedTargets:
+		if m.cursor == 0 || len(m.savedTargets) == 0 {
+			m.resetURLDraft()
+			m.goTo(scrURL)
+			return m, nil
+		}
+		m.loadTarget(m.savedTargets[m.cursor-1].Target)
+		m.goTo(scrURL)
+		return m, nil
 	case scrConnectMode:
-		switch m.cursor {
+		idx := m.cursor
+		if m.hasSaved {
+			if idx == 0 {
+				m.token = m.savedToken
+				m.maybeSaveToken = false
+				m.busy = true
+				m.err = ""
+				return m, tea.Batch(m.spin.Tick, validateCmd(m.server, m.token, m.cfg.Insecure))
+			}
+			idx--
+		}
+		switch idx {
 		case 0:
 			return m.beginPairing()
 		case 1:
 			m.goTo(scrToken)
+		default:
+			if m.hasSaved {
+				if err := creds.Delete(m.server); err != nil {
+					m.err = "could not forget saved token: " + err.Error()
+					return m, nil
+				}
+				m.hasSaved, m.savedToken, m.savedScope = false, "", ""
+				m.cursor = 0
+				m.setupScreen()
+			}
 		}
+	case scrRemember:
+		if m.cursor == 0 {
+			if err := creds.Save(m.server, m.token, m.who.ScopeValue()); err != nil {
+				m.err = "could not save token: " + err.Error()
+				return m, nil
+			}
+			m.hasSaved = true
+			m.savedToken = m.token
+			m.savedScope = m.who.ScopeValue()
+		}
+		m.finishAuth()
+		return m, nil
 	case scrWhat:
 		switch m.cursor {
 		case 0:
@@ -1134,29 +1433,40 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 		case 1:
 			m.resetURLDraft()
 			m.goTo(scrURL)
+		case 2:
+			if len(m.targets) > 0 {
+				m.saveTargetName = m.targets[len(m.targets)-1].Label
+				m.saveIncludeAuth = false
+				m.saveOverwriteName = ""
+				m.goTo(scrSaveTarget)
+			}
 		}
 	case scrSuite:
 		switch m.cursor {
 		case 0:
 			m.cells = suite.TableA()
 			m.suiteLabel = "Table A"
+			m.goTo(scrProfile)
 		case 1:
-			m.cells = suite.TableB()
+			m.suiteScope = "tableB"
 			m.suiteLabel = "Table B"
+			m.goTo(scrDBLayout)
 		case 2:
-			m.cells = suite.All()
+			m.suiteScope = "all"
 			m.suiteLabel = "Table A + B"
+			m.goTo(scrDBLayout)
 		case 3:
-			m.cells = suite.AllStacksAllDBs()
+			m.suiteScope = "full"
 			m.suiteLabel = "All stacks × all DBs"
+			m.goTo(scrDBLayout)
 		case 4:
-			m.cells = suite.CombinedAllStacksAllDBs()
-			m.suiteLabel = "All stacks × all DBs (combined)"
-		case 5:
 			m.initCustomSuite()
 			m.goTo(scrCustomSuite)
-			return m, nil
 		}
+		return m, nil
+	case scrDBLayout:
+		// Combined per database is the top choice and the default.
+		m.buildSuite(m.cursor == 0)
 		m.goTo(scrProfile)
 	case scrProfile:
 		profs := suite.Profiles()
@@ -1257,6 +1567,57 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 		}
 		m.goTo(scrProfile)
 		return m, nil
+	case scrSaveTarget:
+		if len(m.targets) == 0 {
+			m.err = "no target to save"
+			return m, nil
+		}
+		name := strings.TrimSpace(m.inputs[0].Value())
+		if name == "" {
+			m.err = "target name is required"
+			return m, nil
+		}
+		includeAuth := m.saveIncludeAuth
+		m.saveTargetName = name
+		list, err := targets.Load()
+		if err != nil {
+			m.err = "could not read saved targets: " + err.Error()
+			return m, nil
+		}
+		exists := false
+		for _, saved := range list {
+			if saved.Name == name {
+				exists = true
+				break
+			}
+		}
+		if exists && m.saveOverwriteName != name {
+			m.saveOverwriteName = name
+			m.err = "saved target '" + name + "' exists; press enter again to overwrite"
+			return m, nil
+		}
+		last := m.targets[len(m.targets)-1]
+		t := targets.Target{
+			URL: last.URL, Label: last.Label, Method: last.Method, Body: last.Body,
+			Headers: last.Headers, Cookies: last.Cookies, Basic: last.Basic,
+			PreAuthURL: last.PreAuthURL, PreAuthMethod: last.PreAuthMethod,
+			PreAuthBody: last.PreAuthBody, Hosts: last.Hosts,
+		}
+		if !includeAuth {
+			t.Headers, t.Cookies, t.Basic = nil, nil, ""
+			t.PreAuthURL, t.PreAuthMethod, t.PreAuthBody = "", "", ""
+		}
+		if err := targets.Save(name, t); err != nil {
+			m.err = "could not save target: " + err.Error()
+			return m, nil
+		}
+		m.loadSavedTargets()
+		m.saveOverwriteName = ""
+		m.note = "saved target " + name
+		m.screen = scrQueue
+		m.cursor = 0
+		m.setupScreen()
+		return m, nil
 	case scrConnect, scrFresh:
 		server := strings.TrimSpace(m.inputs[0].Value())
 		if server == "" {
@@ -1264,6 +1625,7 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.server, m.token = server, ""
+		m.loadSavedCredential(server)
 		m.goTo(scrConnectMode)
 		return m, nil
 	case scrToken:
@@ -1273,6 +1635,7 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.token = token
+		m.maybeSaveToken = true
 		m.busy = true
 		m.err = ""
 		return m, tea.Batch(m.spin.Tick, validateCmd(m.server, token, m.cfg.Insecure))
@@ -1337,6 +1700,7 @@ func (m Model) startPlan() (tea.Model, tea.Cmd) {
 	m.samples = nil
 	m.results = nil
 	m.resultCursor = 0
+	m.combinedPath = ""
 	m.runErr = nil
 	m.startTime, m.now = time.Now(), time.Now()
 	m.events = make(chan tea.Msg, 128)
@@ -1376,6 +1740,7 @@ func (m *Model) beginPairing() (tea.Model, tea.Cmd) {
 	m.pairingServer = m.server
 	m.pairingStart = litebin.PairingStart{}
 	m.pairingStatus = "starting pairing…"
+	m.maybeSaveToken = true
 	m.err = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	m.pairCancel = cancel

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy summary</title>
+<style>
+  :root{
+    --bg:#12100e; --panel:#1a1511; --ink:#f8f2e7; --muted:#b9ad9c; --faint:#8b8071;
+    --line:#2a2620; --copper:#e0602f; --copper-soft:#3a2418; --good:#6fcf97; --bad:#e06a4f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  main{max-width:1280px;margin:0 auto;padding:40px 24px 64px}
+  header{border-bottom:1px solid var(--copper);padding-bottom:20px;margin-bottom:24px}
+  .brand{color:var(--copper);font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:12px}
+  h1{font-size:30px;line-height:1.1;margin:10px 0 8px;font-weight:650;letter-spacing:-.02em}
+  .meta{color:var(--muted);font-size:13px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;overflow:auto}
+  table{border-collapse:collapse;width:100%;min-width:980px}
+  th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);text-align:left;padding:12px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:12px 12px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#201a15}
+  tr.best{background:var(--copper-soft)}
+  tr.best td:first-child{border-left:3px solid var(--copper);padding-left:9px}
+  tr.failed td{color:var(--bad)}
+  .rank{color:var(--faint);font-variant-numeric:tabular-nums;width:44px}
+  .target{font-weight:600}
+  .num{font-variant-numeric:tabular-nums}
+  .small{color:var(--muted);font-size:12px}
+  .clean{color:var(--good)}
+  .warn{color:var(--bad)}
+  a{color:var(--copper);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .note{color:var(--muted);font-size:12px;line-height:1.6;margin-top:18px;max-width:900px}
+  .note b{color:var(--ink)}
+  footer{margin-top:36px;border-top:1px solid var(--line);padding-top:14px;color:var(--faint);font-size:12px}
+  @media(max-width:760px){main{padding:24px 14px}h1{font-size:24px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">litebenchy</div>
+    <h1>Benchmark summary</h1>
+    <div class="meta">Generated {{.GeneratedAt}} · {{.Count}} targets{{if .Failed}} · {{.Failed}} failed{{end}}</div>
+  </header>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Target</th>
+          <th>At-SLA</th>
+          <th>Best rep</th>
+          <th>Break</th>
+          <th>Best VUs</th>
+          <th>Best RPS</th>
+          <th>p95 @ best</th>
+          <th>Report</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range $i, $r := .Rows}}
+        <tr class="{{if $r.Err}}failed{{else if $r.Best}}best{{end}}">
+          <td class="rank">{{add $i 1}}</td>
+          <td class="target">{{$r.Cell}}</td>
+          {{if $r.Err}}
+          <td colspan="7">{{$r.Err}}</td>
+          {{else}}
+          <td class="num">{{f2 $r.AtSLA}} <span class="small">rps</span></td>
+          <td class="num">#{{$r.BestRep}} <span class="small">{{f2 $r.BestRepAtSLA}} rps</span></td>
+          <td>{{if eq $r.Break 0}}<span class="clean">clean</span>{{else}}<span class="warn">{{$r.Break}} VUs</span>{{end}}</td>
+          <td class="num">{{$r.BestVUs}}</td>
+          <td class="num">{{f2 $r.BestRPS}}</td>
+          <td class="num">{{f1 $r.BestP95}} <span class="small">ms</span></td>
+          <td>{{if $r.ReportLink}}<a href="{{$r.ReportLink}}">open</a>{{else}}-{{end}}</td>
+          {{end}}
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="note">
+    <b>At-SLA</b> is the median across reps; <b>break</b> is the upper-median break point;
+    <b>best VUs / RPS / p95</b> come from the best rep. Transient lower-VU dips are ignored
+    for the break point but are recorded in each per-cell report. Open a report for charts,
+    per-step samples, methodology, and caveats.
+  </p>
+
+  <footer>litebenchy · self-contained summary · per-cell reports remain in the same folder.</footer>
+</main>
+</body>
+</html>

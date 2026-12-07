@@ -1,0 +1,95 @@
+package runner
+
+import (
+	"reflect"
+	"testing"
+
+	"litebenchy/internal/results"
+)
+
+func sample(vus int, p95, fail float64) results.Sample {
+	return results.Sample{VUs: vus, RPS: float64(vus), P95Ms: p95, FailPct: fail}
+}
+
+func TestDeriveIgnoresTransientFailure(t *testing.T) {
+	// 25 VUs is a noisy dip; 50 VUs recovers and is the highest tested step.
+	at, br, dips := derive([]results.Sample{
+		sample(10, 258, 0),
+		sample(25, 1104.9, 0),
+		sample(50, 272.5, 0),
+	}, 1000)
+	if br != 0 {
+		t.Fatalf("break = %d, want clean", br)
+	}
+	if at != 50 {
+		t.Fatalf("at-SLA = %.2f, want 50", at)
+	}
+	if !reflect.DeepEqual(dips, []int{25}) {
+		t.Fatalf("dips = %v, want [25]", dips)
+	}
+}
+
+func TestDeriveBreakAfterLastGood(t *testing.T) {
+	at, br, dips := derive([]results.Sample{
+		sample(10, 200, 0),
+		sample(25, 1100, 0),
+		sample(50, 300, 0),
+		sample(100, 1200, 0),
+	}, 1000)
+	if br != 100 {
+		t.Fatalf("break = %d, want 100", br)
+	}
+	if at != 50 {
+		t.Fatalf("at-SLA = %.2f, want 50", at)
+	}
+	if !reflect.DeepEqual(dips, []int{25}) {
+		t.Fatalf("dips = %v, want [25]", dips)
+	}
+}
+
+func TestDeriveSustainedFailure(t *testing.T) {
+	_, br, dips := derive([]results.Sample{
+		sample(10, 200, 0),
+		sample(25, 1100, 0),
+		sample(50, 1200, 0),
+	}, 1000)
+	if br != 25 {
+		t.Fatalf("break = %d, want 25", br)
+	}
+	if len(dips) != 0 {
+		t.Fatalf("dips = %v, want none", dips)
+	}
+
+	_, br, dips = derive([]results.Sample{
+		sample(10, 1200, 0),
+		sample(25, 1300, 0),
+	}, 1000)
+	if br != 10 {
+		t.Fatalf("all-bad break = %d, want 10", br)
+	}
+	if len(dips) != 0 {
+		t.Fatalf("all-bad dips = %v, want none", dips)
+	}
+}
+
+func TestDeriveFailureRateAndClean(t *testing.T) {
+	_, br, dips := derive([]results.Sample{
+		sample(10, 200, 0),
+		sample(25, 200, 6),
+		sample(50, 200, 0),
+	}, 1000)
+	if br != 0 {
+		t.Fatalf("transient fail-rate break = %d, want clean", br)
+	}
+	if !reflect.DeepEqual(dips, []int{25}) {
+		t.Fatalf("dips = %v, want [25]", dips)
+	}
+
+	at, br, dips := derive([]results.Sample{
+		sample(10, 200, 0),
+		sample(25, 200, 0),
+	}, 1000)
+	if br != 0 || at != 25 || len(dips) != 0 {
+		t.Fatalf("clean run at=%.2f break=%d dips=%v", at, br, dips)
+	}
+}

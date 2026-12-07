@@ -62,6 +62,7 @@ type Event struct {
 	Cell       string
 	Stage      string // cleanup, deploy, health, warm, run, report, delete, skip, error
 	Message    string
+	Rep        int
 	Sample     *results.Sample
 	ReportPath string
 	Err        error
@@ -141,7 +142,7 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Message: "starting"})
 			cfg := cfgFor(plan, label, t.URL, method, t.Body, t)
 			rep, err := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
-				emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Sample: ev.Sample})
+				emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
 			})
 			res := Result{Cell: label, Report: rep, Err: err}
 			if err == nil {
@@ -224,7 +225,7 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Message: runMsg})
 			cfg := cfgFor(plan, plabel, targetURL, phase.Method, "", Target{})
 			rep, runErr := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
-				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Sample: ev.Sample})
+				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
 			})
 			res := Result{Cell: plabel, Report: rep, Err: runErr}
 			if runErr == nil {

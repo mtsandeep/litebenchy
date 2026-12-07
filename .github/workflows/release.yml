@@ -27,6 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
+          version="dev"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then version="${GITHUB_REF_NAME}"; fi
           targets=("windows/amd64" "linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64")
           for target in "${targets[@]}"; do
             os="${target%/*}"
@@ -36,7 +38,7 @@ jobs:
             dir="release/litebenchy-$os-$arch"
             mkdir -p "$dir"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-              go build -trimpath -ldflags "-s -w" -o "$dir/litebenchy$ext" ./cmd/litebenchy
+              go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "$dir/litebenchy$ext" ./cmd/litebenchy
             cp README.md "$dir/"
             if [ "$os" = "windows" ]; then
               (cd release && zip -qr "litebenchy-$os-$arch.zip" "litebenchy-$os-$arch")
