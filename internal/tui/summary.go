@@ -14,6 +14,7 @@ var bestStyle = lipgloss.NewStyle().Bold(true).Foreground(copper)
 
 func renderSummary(rep results.Report) string {
 	at, br := rep.Summary()
+	passed := rep.PassedSLA()
 	var maxRPS float64
 	bestRep := 0
 	bestRepRPS := -1.0
@@ -23,25 +24,43 @@ func renderSummary(rep results.Report) string {
 				maxRPS = s.RPS
 			}
 		}
-		if run.AtSLARPS > bestRepRPS {
+		if run.PassedSLA(rep.SLAms) && run.AtSLARPS > bestRepRPS {
 			bestRepRPS, bestRep = run.AtSLARPS, run.Rep
 		}
 	}
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("  cell      %s\n", rep.Cell))
-	b.WriteString(fmt.Sprintf("  at-SLA    %.2f rps   (p95 <= %d ms, median of %d reps)\n", at, rep.SLAms, len(rep.Runs)))
-	b.WriteString(fmt.Sprintf("  break     %s\n", breakLabel(br)))
+	if passed {
+		b.WriteString(fmt.Sprintf("  at-SLA    %.2f rps   (p95 <= %d ms, median of %d reps)\n", at, rep.SLAms, len(rep.Runs)))
+		b.WriteString(fmt.Sprintf("  break     %s\n", breakLabel(br)))
+	} else {
+		vus, rps, p95 := rep.Peak()
+		b.WriteString(fmt.Sprintf("  at-SLA    —          (no step met p95 <= %d ms)\n", rep.SLAms))
+		b.WriteString(fmt.Sprintf("  peak      %.2f rps @ %d VUs (p95 %.1f ms, over SLA)\n", rps, vus, p95))
+		b.WriteString(fmt.Sprintf("  break     none       (lowest step %d VUs was over SLA)\n", rep.LowestVU()))
+	}
 	b.WriteString(fmt.Sprintf("  max RPS   %.2f\n\n", maxRPS))
 	b.WriteString("    rep  at-SLA   break     best VUs  best RPS  p95@best\n")
 	b.WriteString("  ─────────────────────────────────────────────────────────\n")
 	for _, run := range rep.Runs {
-		bv, brps, bp95, _ := results.BestStep(run.Samples, rep.SLAms)
+		runPassed := run.PassedSLA(rep.SLAms)
+		var bv int
+		var brps, bp95 float64
+		atText := fmt.Sprintf("%-8.2f", run.AtSLARPS)
+		brText := breakLabel(run.BreakVUs)
+		if runPassed {
+			bv, brps, bp95, _ = results.BestStep(run.Samples, rep.SLAms)
+		} else {
+			bv, brps, bp95, _ = results.BestObserved(run.Samples)
+			atText = "—       "
+			brText = "none"
+		}
 		if run.Rep == bestRep {
-			row := fmt.Sprintf("★ %-4d %-8.2f %-9s %-9d %-9.2f %.1f", run.Rep, run.AtSLARPS, breakLabel(run.BreakVUs), bv, brps, bp95)
+			row := fmt.Sprintf("★ %-4d %-8s %-9s %-9d %-9.2f %.1f", run.Rep, atText, brText, bv, brps, bp95)
 			b.WriteString(bestStyle.Render(row) + "\n")
 		} else {
-			b.WriteString(fmt.Sprintf("  %-4d %-8.2f %-9s %-9d %-9.2f %.1f\n",
-				run.Rep, run.AtSLARPS, breakLabel(run.BreakVUs), bv, brps, bp95))
+			b.WriteString(fmt.Sprintf("  %-4d %-8s %-9s %-9d %-9.2f %.1f\n",
+				run.Rep, atText, brText, bv, brps, bp95))
 		}
 	}
 	if bestRep > 0 {
@@ -60,13 +79,25 @@ func breakLabel(v int) string {
 func liveBest(samples []runner.Event, slaMs int) string {
 	var best float64
 	var bestVUs int
+	var peak, peakP95 float64
+	var peakVUs int
 	for _, ev := range samples {
-		if ev.Sample != nil && ev.Sample.P95Ms <= float64(slaMs) && ev.Sample.FailPct < 5 && ev.Sample.RPS > best {
-			best, bestVUs = ev.Sample.RPS, ev.Sample.VUs
+		if ev.Sample == nil {
+			continue
+		}
+		s := ev.Sample
+		if s.RPS > peak {
+			peak, peakVUs, peakP95 = s.RPS, s.VUs, s.P95Ms
+		}
+		if s.P95Ms <= float64(slaMs) && s.FailPct < 5 && s.RPS > best {
+			best, bestVUs = s.RPS, s.VUs
 		}
 	}
 	if best == 0 {
-		return "best so far: —"
+		if peak == 0 {
+			return "best so far: —"
+		}
+		return fmt.Sprintf("best so far: %.2f rps @ %d VUs (over SLA, p95 %.0f ms)", peak, peakVUs, peakP95)
 	}
 	return fmt.Sprintf("best so far: %.2f rps @ %d VUs (p95 <= %d ms)", best, bestVUs, slaMs)
 }

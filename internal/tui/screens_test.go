@@ -604,6 +604,46 @@ func TestResultsCombinedReport(t *testing.T) {
 	}
 }
 
+func TestResultsOverSLAShowsPeak(t *testing.T) {
+	over := results.Report{
+		Cell: "node:postgres:read", SLAms: 1000, Reps: 1,
+		Runs: []results.Run{{Rep: 1, AtSLARPS: 0, BreakVUs: 100, Samples: []results.Sample{
+			{VUs: 100, RPS: 122.7, P95Ms: 1160.7},
+			{VUs: 200, RPS: 267.62, P95Ms: 1200.4},
+		}}},
+	}
+	m := baseModel()
+	m.screen = scrResults
+	m.results = []exec.Result{{Cell: "node:postgres:read", Report: over, ReportPath: "results/over.html"}}
+
+	out := m.View()
+	for _, want := range []string{"none", "no step met the SLA", "peak 267.62 rps @ 200 VUs", "p95 1200.4 ms"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("over-SLA results missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderSummaryOverSLA(t *testing.T) {
+	rep := results.Report{
+		Cell: "node:postgres:read", SLAms: 1000, Reps: 1,
+		VUs: []int{100, 200},
+		Runs: []results.Run{{Rep: 1, AtSLARPS: 0, BreakVUs: 100, Samples: []results.Sample{
+			{VUs: 100, RPS: 122.7, P95Ms: 1160.7},
+			{VUs: 200, RPS: 267.62, P95Ms: 1200.4},
+		}}},
+	}
+	out := renderSummary(rep)
+	for _, want := range []string{"no step met", "267.62 rps @ 200 VUs", "over SLA", "lowest step 100 VUs"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("over-SLA summary missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "0.00 rps") {
+		t.Fatalf("over-SLA summary should not show 0.00 rps:\n%s", out)
+	}
+}
+
 func TestRunDoneWritesCombinedReport(t *testing.T) {
 	m := baseModel()
 	m.cfg.OutDir = t.TempDir()

@@ -225,8 +225,8 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 
 ## Reading the report
 
-- **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`.
-- **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed.
+- **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`. If no step qualifies, the report shows the peak observed step and its p95, marked **over SLA**, instead of zero.
+- **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed. Shown as **none** when no step ever passed.
 - **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
 - **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
 - **Sample per step** — an icon on each row opens a fixed, scrollable modal with the captured response body.

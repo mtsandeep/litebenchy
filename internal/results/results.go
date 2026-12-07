@@ -125,6 +125,68 @@ func BestStep(samples []Sample, slaMs int) (vus int, rps, p95, medMs float64) {
 	return
 }
 
+// BestObserved returns the highest-RPS step regardless of SLA. Reports fall
+// back to it when a cell never met the SLA, so the peak and its latency are
+// still visible instead of showing zero.
+func BestObserved(samples []Sample) (vus int, rps, p95, medMs float64) {
+	for _, s := range samples {
+		if s.RPS > rps {
+			vus, rps, p95, medMs = s.VUs, s.RPS, s.P95Ms, s.MedMs
+		}
+	}
+	return
+}
+
+// PassedSLA reports whether any step in the rep met the SLA and failure limit.
+func (r Run) PassedSLA(slaMs int) bool {
+	for _, s := range r.Samples {
+		if s.P95Ms <= float64(slaMs) && s.FailPct < 5 {
+			return true
+		}
+	}
+	return false
+}
+
+// PassedSLA reports whether any step in any rep met the SLA and failure limit.
+func (r Report) PassedSLA() bool {
+	for _, run := range r.Runs {
+		if run.PassedSLA(r.SLAms) {
+			return true
+		}
+	}
+	return false
+}
+
+// LowestVU returns the smallest tested VU step.
+func (r Report) LowestVU() int {
+	v := 0
+	for _, run := range r.Runs {
+		for _, s := range run.Samples {
+			if s.VUs > 0 && (v == 0 || s.VUs < v) {
+				v = s.VUs
+			}
+		}
+	}
+	if v == 0 {
+		for _, x := range r.VUs {
+			if x > 0 && (v == 0 || x < v) {
+				v = x
+			}
+		}
+	}
+	return v
+}
+
+// Peak returns the highest-RPS step across all reps, regardless of SLA.
+func (r Report) Peak() (vus int, rps, p95 float64) {
+	var samples []Sample
+	for _, run := range r.Runs {
+		samples = append(samples, run.Samples...)
+	}
+	vus, rps, p95, _ = BestObserved(samples)
+	return
+}
+
 // EstimateUsers applies Little's Law at the at-SLA capacity point:
 // users ≈ RPS × (real think time + service time). It returns the estimated
 // concurrent users, the median service time used, and the VU count at the

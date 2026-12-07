@@ -23,24 +23,30 @@ type repSummary struct {
 	BestVUs int
 	BestRPS float64
 	BestP95 float64
+	OverSLA bool
 	Best    bool
 }
 
 type viewModel struct {
-	Rep        results.Report
-	AtSLA      float64
-	Break      int
-	Dips       []int
-	MaxRPS     float64
-	BestRep    int
-	BestRepRPS float64
-	BestVUs    int
-	Reps       []repSummary
-	JSON       template.JS
-	RealThink  float64
-	EstUsers   int
-	EstLatency float64
-	EstVus     int
+	Rep         results.Report
+	AtSLA       float64
+	Break       int
+	Dips        []int
+	MaxRPS      float64
+	BestRep     int
+	BestRepRPS  float64
+	BestVUs     int
+	OverSLA     bool
+	LowestVU    int
+	ObservedVUs int
+	ObservedRPS float64
+	ObservedP95 float64
+	Reps        []repSummary
+	JSON        template.JS
+	RealThink   float64
+	EstUsers    int
+	EstLatency  float64
+	EstVus      int
 }
 
 // Write renders the result to a self-contained HTML file and returns its path.
@@ -57,6 +63,7 @@ func Write(outDir string, rep results.Report) (string, error) {
 	}
 
 	at, br := rep.Summary()
+	passed := rep.PassedSLA()
 	var maxRPS float64
 	bestRep, bestRepRPS := 0, -1.0
 	summaries := make([]repSummary, 0, len(rep.Runs))
@@ -66,13 +73,21 @@ func Write(outDir string, rep results.Report) (string, error) {
 				maxRPS = s.RPS
 			}
 		}
-		if run.AtSLARPS > bestRepRPS {
+		runPassed := run.PassedSLA(rep.SLAms)
+		if runPassed && run.AtSLARPS > bestRepRPS {
 			bestRepRPS, bestRep = run.AtSLARPS, run.Rep
 		}
-		bv, brps, bp95, _ := results.BestStep(run.Samples, rep.SLAms)
+		var bv int
+		var brps, bp95 float64
+		if runPassed {
+			bv, brps, bp95, _ = results.BestStep(run.Samples, rep.SLAms)
+		} else {
+			// Keep the peak step visible when the rep never met the SLA.
+			bv, brps, bp95, _ = results.BestObserved(run.Samples)
+		}
 		summaries = append(summaries, repSummary{
 			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs, Dips: run.Dips,
-			BestVUs: bv, BestRPS: brps, BestP95: bp95,
+			BestVUs: bv, BestRPS: brps, BestP95: bp95, OverSLA: !runPassed,
 		})
 	}
 	for i := range summaries {
@@ -88,6 +103,7 @@ func Write(outDir string, rep results.Report) (string, error) {
 	if bestRepRPS < 0 {
 		bestRepRPS = 0
 	}
+	obsVUs, obsRPS, obsP95 := rep.Peak()
 	estUsers, estLat, estVus := rep.EstimateUsers(rep.RealThinkSec)
 	jb, _ := json.Marshal(rep)
 
@@ -102,6 +118,8 @@ func Write(outDir string, rep results.Report) (string, error) {
 	vm := viewModel{
 		Rep: rep, AtSLA: at, Break: br, Dips: rep.DipVUs(), MaxRPS: maxRPS,
 		BestRep: bestRep, BestRepRPS: bestRepRPS, BestVUs: bestVUs, Reps: summaries,
+		OverSLA: !passed, LowestVU: rep.LowestVU(),
+		ObservedVUs: obsVUs, ObservedRPS: obsRPS, ObservedP95: obsP95,
 		JSON:      template.JS(jb),
 		RealThink: rep.RealThinkSec, EstUsers: estUsers, EstLatency: estLat, EstVus: estVus,
 	}

@@ -32,6 +32,9 @@ type combinedRow struct {
 	BestVUs      int
 	BestRPS      float64
 	BestP95      float64
+	LowestVU     int
+	OverSLA      bool
+	Dips         []int
 	ReportLink   string
 	Err          string
 	Best         bool
@@ -42,6 +45,7 @@ type combinedView struct {
 	Rows        []combinedRow
 	Count       int
 	Failed      int
+	HasDips     bool
 }
 
 // WriteCombined renders one comparison page for all reports in a plan. It
@@ -64,6 +68,28 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		}
 		at, br := e.Report.Summary()
 		row.AtSLA, row.Break = at, br
+		row.LowestVU = e.Report.LowestVU()
+		row.Dips = e.Report.DipVUs()
+		if e.ReportPath != "" {
+			row.ReportLink = filepath.Base(e.ReportPath)
+		}
+
+		if !e.Report.PassedSLA() {
+			// No step met the SLA: show the peak step and its latency so the
+			// row still reports what the run achieved.
+			row.OverSLA = true
+			row.BestVUs, row.BestRPS, row.BestP95 = e.Report.Peak()
+			bestRep, bestRPS := 0, -1.0
+			for _, run := range e.Report.Runs {
+				_, rps, _, _ := results.BestObserved(run.Samples)
+				if rps > bestRPS {
+					bestRPS, bestRep = rps, run.Rep
+				}
+			}
+			row.BestRep, row.BestRepAtSLA = bestRep, bestRPS
+			rows = append(rows, row)
+			continue
+		}
 
 		bestRep, bestAt := 0, -1.0
 		var bestSamples []results.Sample
@@ -74,9 +100,6 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		}
 		row.BestRep, row.BestRepAtSLA = bestRep, bestAt
 		row.BestVUs, row.BestRPS, row.BestP95, _ = results.BestStep(bestSamples, e.Report.SLAms)
-		if e.ReportPath != "" {
-			row.ReportLink = filepath.Base(e.ReportPath)
-		}
 		rows = append(rows, row)
 	}
 
@@ -88,16 +111,27 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		if fi {
 			return false
 		}
+		// Cells that met the SLA rank first; over-SLA cells follow by peak.
+		if rows[i].OverSLA != rows[j].OverSLA {
+			return !rows[i].OverSLA
+		}
+		if rows[i].OverSLA {
+			return rows[i].BestRPS > rows[j].BestRPS
+		}
 		return rows[i].AtSLA > rows[j].AtSLA
 	})
-	if len(rows) > 0 && rows[0].Err == "" {
+	if len(rows) > 0 && rows[0].Err == "" && !rows[0].OverSLA {
 		rows[0].Best = true
 	}
 
 	failed := 0
+	hasDips := false
 	for _, row := range rows {
 		if row.Err != "" {
 			failed++
+		}
+		if len(row.Dips) > 0 {
+			hasDips = true
 		}
 	}
 
@@ -122,6 +156,7 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		Rows:        rows,
 		Count:       len(rows),
 		Failed:      failed,
+		HasDips:     hasDips,
 	}); err != nil {
 		return "", err
 	}

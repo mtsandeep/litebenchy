@@ -70,12 +70,12 @@
           {{if $r.Err}}
           <td colspan="7">{{$r.Err}}</td>
           {{else}}
-          <td class="num">{{f2 $r.AtSLA}} <span class="small">rps</span></td>
-          <td class="num">#{{$r.BestRep}} <span class="small">{{f2 $r.BestRepAtSLA}} rps</span></td>
-          <td>{{if eq $r.Break 0}}<span class="clean">clean</span>{{else}}<span class="warn">{{$r.Break}} VUs</span>{{end}}</td>
+          <td class="num">{{if $r.OverSLA}}<span class="small">— no step met SLA</span>{{else}}{{f2 $r.AtSLA}} <span class="small">rps</span>{{end}}</td>
+          <td class="num">{{if $r.OverSLA}}<span class="small">—</span>{{else}}#{{$r.BestRep}} <span class="small">{{f2 $r.BestRepAtSLA}} rps</span>{{end}}</td>
+          <td>{{if $r.OverSLA}}<span class="warn">none · {{$r.LowestVU}} VUs already over SLA</span>{{else if eq $r.Break 0}}<span class="clean">clean</span>{{else}}<span class="warn">{{$r.Break}} VUs</span>{{end}}{{if $r.Dips}}<span class="warn" title="transient dip at {{range $i, $v := $r.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs; a higher step passed">*</span>{{end}}</td>
           <td class="num">{{$r.BestVUs}}</td>
           <td class="num">{{f2 $r.BestRPS}}</td>
-          <td class="num">{{f1 $r.BestP95}} <span class="small">ms</span></td>
+          <td class="num">{{if $r.OverSLA}}<span class="warn">{{f1 $r.BestP95}} ms</span>{{else}}{{f1 $r.BestP95}} <span class="small">ms</span>{{end}}</td>
           <td>{{if $r.ReportLink}}<a href="{{$r.ReportLink}}">open</a>{{else}}-{{end}}</td>
           {{end}}
         </tr>
@@ -84,11 +84,16 @@
     </table>
   </div>
 
+  {{if .HasDips}}
+  <p class="note"><b>*</b> transient dip at a lower VU step; a higher step passed, so it did not set the break point.</p>
+  {{end}}
+
   <p class="note">
     <b>At-SLA</b> is the median across reps; <b>break</b> is the upper-median break point;
     <b>best VUs / RPS / p95</b> come from the best rep. Transient lower-VU dips are ignored
-    for the break point but are recorded in each per-cell report. Open a report for charts,
-    per-step samples, methodology, and caveats.
+    for the break point but are recorded in each per-cell report. When a cell never met the
+    SLA, its row shows the peak observed step and p95, marked <b>over SLA</b>, instead of
+    a zero. Open a report for charts, per-step samples, methodology, and caveats.
   </p>
 
   <footer>litebenchy · self-contained summary · per-cell reports remain in the same folder.</footer>

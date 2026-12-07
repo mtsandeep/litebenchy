@@ -499,16 +499,36 @@ func (m Model) viewResults(width int) string {
 			continue
 		}
 		at, br := r.Report.Summary()
+		atText := fmt.Sprintf("%.2f", at)
 		brText := breakLabel(br)
+		overSLA := !r.Report.PassedSLA()
+		if overSLA {
+			atText = "—"
+			brText = "none"
+		}
 		if len(r.Report.DipVUs()) > 0 {
 			brText += "*"
 			hasDips = true
 		}
+		brCol := fmt.Sprintf("%-9s", brText)
+		if overSLA {
+			brCol = warnStyle.Render(brCol)
+		}
 		body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
-			fmt.Sprintf("%-10.2f %-9s %s", at, brText, fit(filepath.Base(r.ReportPath), 32)) + "\n")
+			fmt.Sprintf("%-10s ", atText) + brCol + " " + fit(filepath.Base(r.ReportPath), 32) + "\n")
 	}
 	if hasDips {
 		body.WriteString("\n" + dimStyle.Render("* transient dip at a lower VU step; a higher step passed") + "\n")
+	}
+	overSLA := false
+	for _, r := range m.results {
+		if r.Err == nil && !r.Report.PassedSLA() {
+			overSLA = true
+			break
+		}
+	}
+	if overSLA {
+		body.WriteString("\n" + dimStyle.Render("— no step met the SLA; select the row for its peak observed step.") + "\n")
 	}
 	if m.combinedPath != "" {
 		body.WriteString("\n" + labelStyle.Render("COMBINED REPORT") + "\n")
@@ -525,6 +545,11 @@ func (m Model) viewResults(width int) string {
 	} else {
 		body.WriteString(wordmarkStyle.Render(wrapPath(r.ReportPath, max(20, width-10))) + "\n")
 		body.WriteString(dimStyle.Render("Enter or o opens it in your default browser."))
+		if !r.Report.PassedSLA() {
+			vus, rps, p95 := r.Report.Peak()
+			body.WriteString("\n\n" + warnStyle.Render(fmt.Sprintf("! no step met the %d ms SLA — peak %.2f rps @ %d VUs (p95 %.1f ms)", r.Report.SLAms, rps, vus, p95)) + "\n" +
+				dimStyle.Render("Treat it as an upper bound, not usable capacity."))
+		}
 		if dips := r.Report.DipVUs(); len(dips) > 0 {
 			body.WriteString("\n\n" + warnStyle.Render(fmt.Sprintf("! transient dip at %s VUs — a higher VU step passed, so it did not set the break point", ints(dips))) + "\n" +
 				dimStyle.Render("Re-run the cell or inspect the report to confirm the dip was transient."))

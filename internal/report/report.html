@@ -142,35 +142,35 @@
   </div>
 
   <section class="scoreboard">
-    <div class="lead {{if ge .AtSLA 50.0}}good{{else if ge .AtSLA 10.0}}warn{{else}}bad{{end}}">
+    <div class="lead {{if .OverSLA}}warn{{else if ge .AtSLA 50.0}}good{{else if ge .AtSLA 10.0}}warn{{else}}bad{{end}}">
       <div class="lead-top">
         <span class="kicker">At-SLA capacity</span>
         <span class="pill">p95 ≤ {{.Rep.SLAms}} ms</span>
       </div>
-      <div class="lead-value"><span class="num">{{f2 .AtSLA}}</span><span class="unit">rps</span></div>
-      <div class="lead-meta">median of {{.Rep.Reps}} reps · {{if .BestVUs}}{{.BestVUs}} VUs held{{else}}no step held{{end}}</div>
-      <div class="lead-note">The highest step that still meets the SLA. This is the number to quote as usable capacity.</div>
+      <div class="lead-value">{{if .OverSLA}}<span class="num">—</span>{{else}}<span class="num">{{f2 .AtSLA}}</span><span class="unit">rps</span>{{end}}</div>
+      <div class="lead-meta">{{if .OverSLA}}no step met the SLA · peak {{f2 .ObservedRPS}} rps @ {{.ObservedVUs}} VUs (p95 {{f1 .ObservedP95}} ms){{else}}median of {{.Rep.Reps}} reps · {{if .BestVUs}}{{.BestVUs}} VUs held{{else}}no step held{{end}}{{end}}</div>
+      <div class="lead-note">{{if .OverSLA}}Every tested step missed the SLA. The peak observed step is shown below; treat it as an upper bound, not usable capacity.{{else}}The highest step that still meets the SLA. This is the number to quote as usable capacity.{{end}}</div>
     </div>
     <div class="rail">
-      <div class="stat {{if eq .Break 0}}good{{else}}warn{{end}}">
+      <div class="stat {{if or .OverSLA (ne .Break 0)}}warn{{else}}good{{end}}">
         <span class="k">Break point</span>
-        <span class="v">{{if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
-        <span class="s">first step off-SLA / failing{{if .Dips}} · dip at {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs ignored{{end}}</span>
+        <span class="v">{{if .OverSLA}}none <small>over SLA</small>{{else if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
+        <span class="s">{{if .OverSLA}}lowest step ({{.LowestVU}} VUs) was already over SLA{{else}}first step off-SLA / failing{{if .Dips}} · dip at {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs ignored{{end}}{{end}}</span>
       </div>
       <div class="stat">
         <span class="k">Peak RPS</span>
         <span class="v">{{f2 .MaxRPS}}</span>
-        <span class="s">highest step, any latency</span>
+        <span class="s">{{.ObservedVUs}} VUs · p95 {{f1 .ObservedP95}} ms</span>
       </div>
-      <div class="stat good">
+      <div class="stat {{if .OverSLA}}warn{{else}}good{{end}}">
         <span class="k">Best rep</span>
-        <span class="v">#{{.BestRep}} <small>· {{f2 .BestRepRPS}} rps</small></span>
-        <span class="s">at SLA</span>
+        <span class="v">{{if .OverSLA}}— <small>no pass</small>{{else}}#{{.BestRep}} <small>· {{f2 .BestRepRPS}} rps</small>{{end}}</span>
+        <span class="s">{{if .OverSLA}}no rep met the SLA{{else}}at SLA{{end}}</span>
       </div>
       <div class="stat">
         <span class="k">Concurrent users</span>
         <span class="v good">{{if .EstUsers}}≈ {{.EstUsers}}{{else}}—{{end}}</span>
-        <span class="s">{{.RealThink}}s think · vs {{.EstVus}} VUs tested</span>
+        <span class="s">{{.RealThink}}s think{{if .EstVus}} · vs {{.EstVus}} VUs tested{{end}}</span>
       </div>
     </div>
   </section>
@@ -204,15 +204,16 @@
         {{range .Reps}}
         <tr class="{{if .Best}}best{{end}}">
           <td>{{if .Best}}<span class="star">★</span> {{end}}{{.Rep}}</td>
-          <td>{{f2 .AtSLA}}</td>
-          <td>{{if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}{{if .Dips}} <span title="transient dip at a lower VU step">*</span>{{end}}</td>
+          <td>{{if .OverSLA}}<span class="small">—</span>{{else}}{{f2 .AtSLA}}{{end}}</td>
+          <td>{{if .OverSLA}}<span class="warn">none</span>{{else if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}{{if .Dips}} <span title="transient dip at a lower VU step">*</span>{{end}}</td>
           <td>{{.BestVUs}}</td>
           <td>{{f2 .BestRPS}}</td>
-          <td>{{f1 .BestP95}}</td>
+          <td>{{if .OverSLA}}<span class="warn">{{f1 .BestP95}}</span>{{else}}{{f1 .BestP95}}{{end}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
+    {{if .OverSLA}}<p class="lead-note">— no step in this rep met the SLA; the peak observed step is shown (p95 in red).</p>{{end}}
     {{if .Dips}}<p class="lead-note">* transient dip at a lower VU step; a higher step passed, so it did not set the break point.</p>{{end}}
   </section>
 
@@ -220,7 +221,7 @@
     <h2>Details</h2>
     {{range $ri, $run := .Rep.Runs}}
     <details {{if eq $run.Rep $.BestRep}}open{{end}}>
-      <summary>Rep {{$run.Rep}} · at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{if $run.Dips}} · dip at {{range $i, $v := $run.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
+      <summary>Rep {{$run.Rep}} · {{if $run.PassedSLA $.Rep.SLAms}}at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{else}}no step met SLA{{end}}{{if $run.Dips}} · dip at {{range $i, $v := $run.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
       {{$rep := $run.Rep}}
       <table>
         <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
@@ -279,7 +280,7 @@
         <li><b>Single endpoint</b>, cache-busted per request (<code>?_t=…</code> + <code>Cache-Control: no-cache</code>).</li>
         <li><b>As deployed</b> — the target URL is hit as-is; any reverse proxy, CDN, or TLS terminator in front is part of the measurement.</li>
         <li><b>Stepped VUs</b>: [{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}], <b>{{.Rep.Duration}}</b>/step, <b>{{.Rep.Reps}}</b> reps.</li>
-        <li><b>At-SLA</b> = best step whose p95 ≤ {{.Rep.SLAms}}ms and fail &lt; 5%.</li>
+        <li><b>At-SLA</b> = best step whose p95 ≤ {{.Rep.SLAms}}ms and fail &lt; 5%. If no step qualifies, the page shows the peak observed step and its p95 instead, marked over SLA.</li>
       </ul>
     </div>
     <div class="panel">
@@ -301,8 +302,8 @@
         <li><b>RPS</b> — requests per second reported by k6 for the step (requests ÷ step duration, not an instantaneous peak).</li>
         <li><b>med / p95 / p99</b> — full request→response latency percentiles.</li>
         <li><b>fail %</b> — HTTP non-2xx/3xx rate.</li>
-        <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ {{.Rep.SLAms}}ms.</li>
-        <li><b>Break</b> - the first VU step above the highest passing step that leaves the SLA or shows failures (headroom). A transient dip at a lower VU count is ignored if a higher VU count recovers and passes.</li>
+        <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ {{.Rep.SLAms}}ms, or the peak observed step when nothing qualifies.</li>
+        <li><b>Break</b> - the first VU step above the highest passing step that leaves the SLA or shows failures (headroom). A transient dip at a lower VU count is ignored if a higher VU count recovers and passes. Shown as <b>none</b> when no step ever passed.</li>
       </ul>
     </div>
   </section>
