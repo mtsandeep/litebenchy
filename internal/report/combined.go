@@ -20,6 +20,8 @@ type CombinedEntry struct {
 	Cell       string
 	ReportPath string
 	Report     results.Report
+	Elapsed    time.Duration
+	Aborted    bool
 	Err        error
 }
 
@@ -35,22 +37,38 @@ type combinedRow struct {
 	LowestVU     int
 	OverSLA      bool
 	Dips         []int
+	Elapsed      time.Duration
+	Aborted      bool
 	ReportLink   string
 	Err          string
 	Best         bool
 }
 
 type combinedView struct {
-	GeneratedAt string
-	Rows        []combinedRow
-	Count       int
-	Failed      int
-	HasDips     bool
+	GeneratedAt  string
+	Rows         []combinedRow
+	Count        int
+	Failed       int
+	Cancelled    int
+	HasDips      bool
+	TotalElapsed time.Duration
+}
+
+// rowRank orders rows: finished cells first, then failures, then cancelled.
+func rowRank(r combinedRow) int {
+	switch {
+	case r.Aborted:
+		return 2
+	case r.Err != "":
+		return 1
+	default:
+		return 0
+	}
 }
 
 // WriteCombined renders one comparison page for all reports in a plan. It
 // sorts successful rows by at-SLA RPS and leaves failed rows at the bottom.
-func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
+func WriteCombined(outDir string, total time.Duration, entries []CombinedEntry) (string, error) {
 	if len(entries) == 0 {
 		return "", fmt.Errorf("no reports to combine")
 	}
@@ -60,7 +78,11 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 
 	rows := make([]combinedRow, 0, len(entries))
 	for _, e := range entries {
-		row := combinedRow{Cell: e.Cell}
+		row := combinedRow{Cell: e.Cell, Elapsed: e.Elapsed, Aborted: e.Aborted}
+		if row.Aborted {
+			rows = append(rows, row)
+			continue
+		}
 		if e.Err != nil {
 			row.Err = e.Err.Error()
 			rows = append(rows, row)
@@ -104,11 +126,11 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 	}
 
 	sort.SliceStable(rows, func(i, j int) bool {
-		fi, fj := rows[i].Err != "", rows[j].Err != ""
-		if fi != fj {
-			return !fi
+		ri, rj := rowRank(rows[i]), rowRank(rows[j])
+		if ri != rj {
+			return ri < rj
 		}
-		if fi {
+		if ri != 0 {
 			return false
 		}
 		// Cells that met the SLA rank first; over-SLA cells follow by peak.
@@ -120,15 +142,18 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		}
 		return rows[i].AtSLA > rows[j].AtSLA
 	})
-	if len(rows) > 0 && rows[0].Err == "" && !rows[0].OverSLA {
+	if len(rows) > 0 && rowRank(rows[0]) == 0 && !rows[0].OverSLA {
 		rows[0].Best = true
 	}
 
-	failed := 0
+	failed, cancelled := 0, 0
 	hasDips := false
 	for _, row := range rows {
 		if row.Err != "" {
 			failed++
+		}
+		if row.Aborted {
+			cancelled++
 		}
 		if len(row.Dips) > 0 {
 			hasDips = true
@@ -139,6 +164,7 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 		"f1":  func(v float64) string { return fmt.Sprintf("%.1f", v) },
 		"f2":  func(v float64) string { return fmt.Sprintf("%.2f", v) },
 		"add": func(a, b int) int { return a + b },
+		"dur": formatDuration,
 	}).Parse(combinedTmplText)
 	if err != nil {
 		return "", err
@@ -152,11 +178,13 @@ func WriteCombined(outDir string, entries []CombinedEntry) (string, error) {
 	}
 	defer f.Close()
 	if err := t.Execute(f, combinedView{
-		GeneratedAt: time.Now().Format("2006-01-02 15:04:05"),
-		Rows:        rows,
-		Count:       len(rows),
-		Failed:      failed,
-		HasDips:     hasDips,
+		GeneratedAt:  time.Now().Format("2006-01-02 15:04:05"),
+		Rows:         rows,
+		Count:        len(rows),
+		Failed:       failed,
+		Cancelled:    cancelled,
+		HasDips:      hasDips,
+		TotalElapsed: total,
 	}); err != nil {
 		return "", err
 	}

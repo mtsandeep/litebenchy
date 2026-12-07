@@ -132,7 +132,7 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
 
 Per run (and combined across cells):
 
-- **At-SLA RPS** (headline), **break point**, **peak RPS**
+- **At-SLA RPS** (headline), **break point**, **peak RPS**, **elapsed time**
 - Per-rep best table, winning rep highlighted
 - RPS-vs-VUs and p95-vs-VUs charts
 - **Per-step sample response** (first successful request per step), capped by `--sample-limit` (default 16 KB, `0` = full)

@@ -61,6 +61,7 @@ type Report struct {
 	VUs          []int     `json:"vus"`
 	Duration     string    `json:"duration"`
 	Reps         int       `json:"reps"`
+	ElapsedSec   float64   `json:"elapsed_sec,omitempty"`
 	Runs         []Run     `json:"runs"`
 }
 

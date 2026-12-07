@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -30,6 +31,9 @@ func renderSummary(rep results.Report) string {
 	}
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("  cell      %s\n", rep.Cell))
+	if rep.ElapsedSec > 0 {
+		b.WriteString(fmt.Sprintf("  run time  %s\n", formatElapsed(time.Duration(rep.ElapsedSec*float64(time.Second)))))
+	}
 	if passed {
 		b.WriteString(fmt.Sprintf("  at-SLA    %.2f rps   (p95 <= %d ms, median of %d reps)\n", at, rep.SLAms, len(rep.Runs)))
 		b.WriteString(fmt.Sprintf("  break     %s\n", breakLabel(br)))
@@ -74,6 +78,35 @@ func breakLabel(v int) string {
 		return "clean"
 	}
 	return fmt.Sprintf("%d VUs", v)
+}
+
+// formatElapsed renders a duration compactly for the results screen.
+func formatElapsed(d time.Duration) string {
+	if d <= 0 {
+		return "—"
+	}
+	d = d.Round(time.Second)
+	h := d / time.Hour
+	d -= h * time.Hour
+	m := d / time.Minute
+	s := (d - m*time.Minute) / time.Second
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh%02dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm%02ds", m, s)
+	default:
+		return fmt.Sprintf("%ds", s)
+	}
+}
+
+// elapsedLabel renders " · 4m05s elapsed" for the running screen, or "" when
+// the clock has not started.
+func elapsedLabel(start, now time.Time) string {
+	if start.IsZero() || now.IsZero() || now.Before(start) {
+		return ""
+	}
+	return " · " + formatElapsed(now.Sub(start)) + " elapsed"
 }
 
 func liveBest(samples []runner.Event, slaMs int) string {

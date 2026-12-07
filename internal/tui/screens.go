@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -436,7 +438,8 @@ func (m Model) viewRunning(width int) string {
 		stage = "starting"
 	}
 
-	body := fmt.Sprintf("%s  %s\n", accentStyle.Bold(true).Render(fmt.Sprintf("cell %d / %d", idx, total)), wordmarkStyle.Render(cell))
+	body := fmt.Sprintf("%s%s  %s\n", accentStyle.Bold(true).Render(fmt.Sprintf("cell %d / %d", idx, total)),
+		dimStyle.Render(elapsedLabel(m.startTime, m.now)), wordmarkStyle.Render(cell))
 	body += dimStyle.Render(stageLine(stage)) + "\n"
 
 	if m.current.Sample != nil {
@@ -467,7 +470,14 @@ func (m Model) viewRunning(width int) string {
 func (m Model) viewResults(width int) string {
 	var body strings.Builder
 	if m.runErr != nil {
-		body.WriteString(badStyle.Render("✕ "+m.runErr.Error()) + "\n\n")
+		if errors.Is(m.runErr, context.Canceled) {
+			body.WriteString(warnStyle.Render("! run cancelled — showing partial results") + "\n\n")
+		} else {
+			body.WriteString(badStyle.Render("✕ "+m.runErr.Error()) + "\n\n")
+		}
+	}
+	if m.totalElapsed > 0 {
+		body.WriteString(labelStyle.Render("TOTAL ELAPSED") + "  " + wordmarkStyle.Render(formatElapsed(m.totalElapsed)) + "\n\n")
 	}
 	if len(m.results) == 0 {
 		body.WriteString(dimStyle.Render("no cells completed"))
@@ -483,7 +493,7 @@ func (m Model) viewResults(width int) string {
 		cursor = len(m.results) - 1
 	}
 
-	body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %s", "CELL", "AT-SLA", "BREAK", "REPORT")) + "\n")
+	body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "AT-SLA", "BREAK", "ELAPSED", "REPORT")) + "\n")
 	body.WriteString(dimStyle.Render(strings.Repeat("─", min(width-8, 82))) + "\n")
 	hasDips := false
 	for i, r := range m.results {
@@ -492,6 +502,11 @@ func (m Model) viewResults(width int) string {
 		if i == cursor {
 			marker = "▸ "
 			cellStyle = accentStyle.Bold(true)
+		}
+		if r.Aborted {
+			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
+				warnStyle.Render("cancelled — did not run") + "\n")
+			continue
 		}
 		if r.Err != nil {
 			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
@@ -515,7 +530,9 @@ func (m Model) viewResults(width int) string {
 			brCol = warnStyle.Render(brCol)
 		}
 		body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
-			fmt.Sprintf("%-10s ", atText) + brCol + " " + fit(filepath.Base(r.ReportPath), 32) + "\n")
+			fmt.Sprintf("%-10s ", atText) + brCol + " " +
+			fmt.Sprintf("%-8s ", formatElapsed(r.Elapsed)) +
+			fit(filepath.Base(r.ReportPath), 32) + "\n")
 	}
 	if hasDips {
 		body.WriteString("\n" + dimStyle.Render("* transient dip at a lower VU step; a higher step passed") + "\n")
@@ -538,13 +555,18 @@ func (m Model) viewResults(width int) string {
 
 	r := m.results[cursor]
 	body.WriteString("\n" + labelStyle.Render("SELECTED REPORT") + "\n")
-	if r.Err != nil {
+	if r.Aborted {
+		body.WriteString(warnStyle.Render("✕ cancelled before it ran — no report was written"))
+	} else if r.Err != nil {
 		body.WriteString(badStyle.Render("✕ no report: " + r.Err.Error()))
 	} else if r.ReportPath == "" {
 		body.WriteString(dimStyle.Render("no report written"))
 	} else {
 		body.WriteString(wordmarkStyle.Render(wrapPath(r.ReportPath, max(20, width-10))) + "\n")
 		body.WriteString(dimStyle.Render("Enter or o opens it in your default browser."))
+		if r.Elapsed > 0 {
+			body.WriteString("\n" + dimStyle.Render("elapsed "+formatElapsed(r.Elapsed)+" · warm-up + measured run"))
+		}
 		if !r.Report.PassedSLA() {
 			vus, rps, p95 := r.Report.Peak()
 			body.WriteString("\n\n" + warnStyle.Render(fmt.Sprintf("! no step met the %d ms SLA — peak %.2f rps @ %d VUs (p95 %.1f ms)", r.Report.SLAms, rps, vus, p95)) + "\n" +
@@ -635,9 +657,9 @@ func (m Model) totalCells() int {
 	return len(m.plan.Cells)
 }
 
-// stageOrder is the useful part of the per-cell lifecycle. Reporting and
-// cleanup happen after the measurement and do not need their own step here.
-var stageOrder = []string{"cleanup", "deploy", "health", "warm", "run"}
+// stageOrder is the per-cell lifecycle shown in the running view. Reporting is
+// silent; delete is the final cleanup after the measurement.
+var stageOrder = []string{"pre-cleanup", "deploy", "health", "warm", "run", "delete"}
 
 func stageLine(stage string) string {
 	var parts []string

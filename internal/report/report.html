@@ -138,6 +138,7 @@
     {{if .Rep.Insecure}}<div><span>TLS verify</span> <b>off</b></div>{{end}}
     <div><span>Step</span> <b>{{.Rep.Duration}}</b></div>
     <div><span>Reps</span> <b>{{.Rep.Reps}}</b></div>
+    <div><span>Run time</span> <b>{{secs .Rep.ElapsedSec}}</b></div>
     <div><span>VU steps</span> <b>{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}</b></div>
   </div>
 

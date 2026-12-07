@@ -73,6 +73,8 @@ type Result struct {
 	Cell       string
 	ReportPath string
 	Report     results.Report
+	Elapsed    time.Duration
+	Aborted    bool
 	Err        error
 }
 
@@ -129,17 +131,16 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 		out := make([]Result, 0, len(plan.Targets))
 		for i, t := range plan.Targets {
 			if ctx.Err() != nil {
+				out = append(out, abortedTargets(plan.Targets, i)...)
 				return out, ctx.Err()
 			}
-			label := strings.TrimSpace(t.Label)
-			if label == "" {
-				label = "target"
-			}
+			label := targetLabel(t)
 			method := strings.ToUpper(strings.TrimSpace(t.Method))
 			if method == "" {
 				method = http.MethodGet
 			}
 			emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Message: "starting"})
+			start := time.Now()
 			cfg := cfgFor(plan, label, t.URL, method, t.Body, t)
 			rep, err := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
 				emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
@@ -149,8 +150,16 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 				path, werr := report.Write(plan.OutDir, rep)
 				res.ReportPath, res.Err = path, werr
 			}
+			res.Elapsed = time.Since(start)
+			if err != nil && ctx.Err() != nil {
+				res.Aborted = true
+			}
 			emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: stageForResult(res), ReportPath: res.ReportPath, Err: res.Err})
 			out = append(out, res)
+			if ctx.Err() != nil {
+				out = append(out, abortedTargets(plan.Targets, i+1)...)
+				return out, ctx.Err()
+			}
 		}
 		return out, nil
 	}
@@ -170,11 +179,12 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 	out := make([]Result, 0, len(plan.Cells))
 	for i, cell := range plan.Cells {
 		if ctx.Err() != nil {
+			out = append(out, abortedSuite(plan.Cells, i, 0, true)...)
 			return out, ctx.Err()
 		}
 		label := cell.Label
 		projectID := cell.ProjectID()
-		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "cleanup", Message: "removing stale project"})
+		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "pre-cleanup", Message: "removing stale project"})
 		_ = client.DeleteProject(ctx, projectID)
 
 		emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "deploy", Message: "deploying " + cell.Image})
@@ -188,6 +198,10 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 		if deployErr != nil {
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "error", Err: deployErr})
 			cleanup(client, projectID)
+			if ctx.Err() != nil {
+				out = append(out, abortedSuite(plan.Cells, i, 0, true)...)
+				return out, ctx.Err()
+			}
 			out = append(out, Result{Cell: label, Err: deployErr})
 			continue
 		}
@@ -197,6 +211,10 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 		if waitErr != nil {
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "error", Err: waitErr})
 			cleanup(client, projectID)
+			if ctx.Err() != nil {
+				out = append(out, abortedSuite(plan.Cells, i, 0, true)...)
+				return out, ctx.Err()
+			}
 			out = append(out, Result{Cell: label, Err: waitErr})
 			continue
 		}
@@ -207,11 +225,15 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 		if err := waitHealthy(ctx, base, cell, plan.Insecure); err != nil {
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "error", Err: err})
 			cleanup(client, projectID)
+			if ctx.Err() != nil {
+				out = append(out, abortedSuite(plan.Cells, i, 0, true)...)
+				return out, ctx.Err()
+			}
 			out = append(out, Result{Cell: label, Err: err})
 			continue
 		}
 
-		for _, phase := range cellPhases(cell) {
+		for j, phase := range cellPhases(cell) {
 			plabel := phaseLabel(cell, phase)
 			warmMsg, runMsg := "warming the test path", "starting measured run"
 			if len(cell.Phases) > 0 {
@@ -219,6 +241,7 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 				runMsg = "starting " + phase.Mode + " run"
 			}
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "warm", Message: warmMsg})
+			phaseStart := time.Now()
 			warmup(ctx, base, suite.Cell{Mode: phase.Mode, Path: phase.Path, Method: phase.Method}, plan.Insecure)
 
 			targetURL := joinURL(base, phase.Path)
@@ -232,12 +255,17 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 				path, werr := report.Write(plan.OutDir, rep)
 				res.ReportPath, res.Err = path, werr
 			}
+			res.Elapsed = time.Since(phaseStart)
+			if runErr != nil && ctx.Err() != nil {
+				res.Aborted = true
+			}
 			emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: stageForResult(res), ReportPath: res.ReportPath, Err: res.Err})
 			out = append(out, res)
 
 			if ctx.Err() != nil {
 				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: label, Stage: "delete", Message: "removing project + volumes"})
 				cleanup(client, projectID)
+				out = append(out, abortedSuite(plan.Cells, i, j, false)...)
 				return out, ctx.Err()
 			}
 		}
@@ -246,6 +274,42 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 		cleanup(client, projectID)
 	}
 	return out, nil
+}
+
+func targetLabel(t Target) string {
+	if label := strings.TrimSpace(t.Label); label != "" {
+		return label
+	}
+	return "target"
+}
+
+// abortedTargets fills in the URL targets that never ran after a cancellation.
+func abortedTargets(targets []Target, from int) []Result {
+	out := make([]Result, 0, len(targets)-from)
+	for _, t := range targets[from:] {
+		out = append(out, Result{Cell: targetLabel(t), Aborted: true, Err: context.Canceled})
+	}
+	return out
+}
+
+// abortedSuite fills in the suite phases that never ran after a cancellation.
+// fromPhase is included when includePhase is true, otherwise it is skipped.
+func abortedSuite(cells []suite.Cell, fromCell, fromPhase int, includePhase bool) []Result {
+	var out []Result
+	for ci := fromCell; ci < len(cells); ci++ {
+		phases := cellPhases(cells[ci])
+		start := 0
+		if ci == fromCell {
+			start = fromPhase
+			if !includePhase {
+				start = fromPhase + 1
+			}
+		}
+		for pi := start; pi < len(phases); pi++ {
+			out = append(out, Result{Cell: phaseLabel(cells[ci], phases[pi]), Aborted: true, Err: context.Canceled})
+		}
+	}
+	return out
 }
 
 func stageForResult(r Result) string {

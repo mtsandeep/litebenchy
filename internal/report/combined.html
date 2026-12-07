@@ -25,6 +25,7 @@
   tr.best{background:var(--copper-soft)}
   tr.best td:first-child{border-left:3px solid var(--copper);padding-left:9px}
   tr.failed td{color:var(--bad)}
+  tr.aborted td{color:var(--faint)}
   .rank{color:var(--faint);font-variant-numeric:tabular-nums;width:44px}
   .target{font-weight:600}
   .num{font-variant-numeric:tabular-nums}
@@ -44,7 +45,7 @@
   <header>
     <div class="brand">litebenchy</div>
     <h1>Benchmark summary</h1>
-    <div class="meta">Generated {{.GeneratedAt}} · {{.Count}} targets{{if .Failed}} · {{.Failed}} failed{{end}}</div>
+    <div class="meta">Generated {{.GeneratedAt}} · {{.Count}} targets{{if .Failed}} · {{.Failed}} failed{{end}}{{if .Cancelled}} · {{.Cancelled}} cancelled{{end}}{{if .TotalElapsed}} · total {{dur .TotalElapsed}}{{end}}</div>
   </header>
 
   <div class="card">
@@ -59,16 +60,19 @@
           <th>Best VUs</th>
           <th>Best RPS</th>
           <th>p95 @ best</th>
+          <th>Elapsed</th>
           <th>Report</th>
         </tr>
       </thead>
       <tbody>
         {{range $i, $r := .Rows}}
-        <tr class="{{if $r.Err}}failed{{else if $r.Best}}best{{end}}">
+        <tr class="{{if $r.Err}}failed{{else if $r.Aborted}}aborted{{else if $r.Best}}best{{end}}">
           <td class="rank">{{add $i 1}}</td>
           <td class="target">{{$r.Cell}}</td>
-          {{if $r.Err}}
-          <td colspan="7">{{$r.Err}}</td>
+          {{if $r.Aborted}}
+          <td colspan="8"><span class="small">cancelled — did not run</span></td>
+          {{else if $r.Err}}
+          <td colspan="8">{{$r.Err}}</td>
           {{else}}
           <td class="num">{{if $r.OverSLA}}<span class="small">— no step met SLA</span>{{else}}{{f2 $r.AtSLA}} <span class="small">rps</span>{{end}}</td>
           <td class="num">{{if $r.OverSLA}}<span class="small">—</span>{{else}}#{{$r.BestRep}} <span class="small">{{f2 $r.BestRepAtSLA}} rps</span>{{end}}</td>
@@ -76,6 +80,7 @@
           <td class="num">{{$r.BestVUs}}</td>
           <td class="num">{{f2 $r.BestRPS}}</td>
           <td class="num">{{if $r.OverSLA}}<span class="warn">{{f1 $r.BestP95}} ms</span>{{else}}{{f1 $r.BestP95}} <span class="small">ms</span>{{end}}</td>
+          <td class="num">{{if $r.Elapsed}}{{dur $r.Elapsed}}{{else}}—{{end}}</td>
           <td>{{if $r.ReportLink}}<a href="{{$r.ReportLink}}">open</a>{{else}}-{{end}}</td>
           {{end}}
         </tr>
@@ -93,7 +98,10 @@
     <b>best VUs / RPS / p95</b> come from the best rep. Transient lower-VU dips are ignored
     for the break point but are recorded in each per-cell report. When a cell never met the
     SLA, its row shows the peak observed step and p95, marked <b>over SLA</b>, instead of
-    a zero. Open a report for charts, per-step samples, methodology, and caveats.
+    a zero. <b>Elapsed</b> is the warm-up plus measured run for that row; the header total
+    is the whole plan, including deploys and cleanup. <b>Cancelled</b> rows are planned
+    targets that never ran after the run was stopped; they have no report. Open a report
+    for charts, per-step samples, methodology, and caveats.
   </p>
 
   <footer>litebenchy · self-contained summary · per-cell reports remain in the same folder.</footer>

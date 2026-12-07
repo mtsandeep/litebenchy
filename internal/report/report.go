@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"litebenchy/internal/results"
 )
@@ -49,14 +50,39 @@ type viewModel struct {
 	EstVus      int
 }
 
+// formatDuration renders a wall-clock duration compactly (1h02m, 4m05s, 42s).
+func formatDuration(d time.Duration) string {
+	if d <= 0 {
+		return "—"
+	}
+	d = d.Round(time.Second)
+	h := d / time.Hour
+	d -= h * time.Hour
+	m := d / time.Minute
+	s := (d - m*time.Minute) / time.Second
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh%02dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm%02ds", m, s)
+	default:
+		return fmt.Sprintf("%ds", s)
+	}
+}
+
+func secsDuration(v float64) string {
+	return formatDuration(time.Duration(v * float64(time.Second)))
+}
+
 // Write renders the result to a self-contained HTML file and returns its path.
 func Write(outDir string, rep results.Report) (string, error) {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", err
 	}
 	t, err := template.New("report").Funcs(template.FuncMap{
-		"f2": func(v float64) string { return fmt.Sprintf("%.2f", v) },
-		"f1": func(v float64) string { return fmt.Sprintf("%.1f", v) },
+		"f2":   func(v float64) string { return fmt.Sprintf("%.2f", v) },
+		"f1":   func(v float64) string { return fmt.Sprintf("%.1f", v) },
+		"secs": secsDuration,
 	}).Parse(tmplText)
 	if err != nil {
 		return "", err

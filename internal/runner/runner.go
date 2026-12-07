@@ -185,6 +185,7 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 		Reps:         cfg.Reps,
 	}
 
+	runStart := time.Now()
 	for r := 1; r <= cfg.Reps; r++ {
 		run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: r, SLAms: cfg.SLAms}
 		for _, vus := range cfg.VUs {
@@ -239,6 +240,7 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 		run.AtSLARPS, run.BreakVUs, run.Dips = derive(run.Samples, cfg.SLAms)
 		rep.Runs = append(rep.Runs, run)
 	}
+	rep.ElapsedSec = round(time.Since(runStart).Seconds(), 1)
 	return rep, nil
 }
 

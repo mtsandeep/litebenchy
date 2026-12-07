@@ -91,13 +91,15 @@ Saved URL targets live in `litebenchy/targets.json` in the same directory. They 
 
 Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Database suites default to the **combined per database** layout: one container per stack × database, read then write against the same deployment. Pick **Separate read/write cells** on the layout screen when each workload should get a fresh container and volume. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
 
-When a plan has multiple cells or URL targets, litebenchy also writes a **combined summary report** (`litebenchy-summary-*.html`) with each target's at-SLA RPS, break point, best-rep capacity, and links to the per-cell reports. Press `c` on the results screen to open it.
+When a plan has multiple cells or URL targets, litebenchy also writes a **combined summary report** (`litebenchy-summary-*.html`) with each target's at-SLA RPS, break point, best-rep capacity, elapsed time, total plan time, and links to the per-cell reports. Press `c` on the results screen to open it.
 
 Release binaries pin the fixture images to the release tag (`mtsandeep/litebenchy:go-vX.Y.Z`), so a cached older `:go` image cannot be reused silently. Development builds use the floating `:go` tags.
 
 Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
 
-During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", and the plan progress. When done it lists each cell's at-SLA RPS, break point, and report path. Select a row with the arrow keys and press `Enter` or `o` to open the full HTML report in your browser.
+During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", a live elapsed clock, and the plan progress. When done it lists each cell's at-SLA RPS, break point, elapsed time, and report path. Select a row with the arrow keys and press `Enter` or `o` to open the full HTML report in your browser.
+
+If you abort with `ctrl+c`, completed cells keep their reports, the combined summary is still written, and cells that never ran are listed as **cancelled** (no per-cell report is created).
 
 ### Non-interactive
 
@@ -228,6 +230,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 - **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`. If no step qualifies, the report shows the peak observed step and its p95, marked **over SLA**, instead of zero.
 - **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed. Shown as **none** when no step ever passed.
 - **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
+- **Elapsed** — wall-clock time for the plan; each per-cell report shows its warm-up plus measured run time.
 - **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
 - **Sample per step** — an icon on each row opens a fixed, scrollable modal with the captured response body.
 - **Concurrent users** — `≈ RPS × (real think time + service time)` at the at-SLA point.

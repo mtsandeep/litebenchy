@@ -109,6 +109,7 @@ type advDraft struct {
 type runEventMsg struct{ ev exec.Event }
 type runDoneMsg struct {
 	results []exec.Result
+	elapsed time.Duration
 	err     error
 }
 
@@ -203,6 +204,7 @@ type Model struct {
 	results      []exec.Result
 	resultCursor int
 	combinedPath string
+	totalElapsed time.Duration
 	runErr       error
 }
 
@@ -540,14 +542,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.runErr = msg.err
 		m.err = ""
 		m.combinedPath = ""
+		m.totalElapsed = msg.elapsed
 		if len(msg.results) > 1 {
 			entries := make([]report.CombinedEntry, 0, len(msg.results))
 			for _, r := range msg.results {
 				entries = append(entries, report.CombinedEntry{
-					Cell: r.Cell, ReportPath: r.ReportPath, Report: r.Report, Err: r.Err,
+					Cell: r.Cell, ReportPath: r.ReportPath, Report: r.Report,
+					Elapsed: r.Elapsed, Aborted: r.Aborted, Err: r.Err,
 				})
 			}
-			if path, err := report.WriteCombined(m.cfg.OutDir, entries); err == nil {
+			if path, err := report.WriteCombined(m.cfg.OutDir, msg.elapsed, entries); err == nil {
 				m.combinedPath = path
 			} else {
 				m.err = "combined report: " + err.Error()
@@ -1701,6 +1705,7 @@ func (m Model) startPlan() (tea.Model, tea.Cmd) {
 	m.results = nil
 	m.resultCursor = 0
 	m.combinedPath = ""
+	m.totalElapsed = 0
 	m.runErr = nil
 	m.startTime, m.now = time.Now(), time.Now()
 	m.events = make(chan tea.Msg, 128)
@@ -1710,10 +1715,11 @@ func (m Model) startPlan() (tea.Model, tea.Cmd) {
 	ch := m.events
 	go func() {
 		defer close(ch)
+		started := time.Now()
 		results, err := exec.Run(ctx, plan, func(ev exec.Event) {
 			ch <- runEventMsg{ev: ev}
 		})
-		ch <- runDoneMsg{results: results, err: err}
+		ch <- runDoneMsg{results: results, elapsed: time.Since(started), err: err}
 	}()
 	return m, tea.Batch(m.spin.Tick, tickCmd(), readNext(m.events))
 }

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,10 +22,10 @@ func TestWriteCombined(t *testing.T) {
 		Cell: "b", SLAms: 1000, Reps: 1,
 		Runs: []results.Run{{Rep: 1, AtSLARPS: 50, BreakVUs: 25, Samples: []results.Sample{{VUs: 10, RPS: 50, P95Ms: 200}}}},
 	}
-	path, err := WriteCombined(dir, []CombinedEntry{
-		{Cell: "b", ReportPath: filepath.Join(dir, "b.html"), Report: repB},
+	path, err := WriteCombined(dir, 3*time.Minute+20*time.Second, []CombinedEntry{
+		{Cell: "b", ReportPath: filepath.Join(dir, "b.html"), Report: repB, Elapsed: 65 * time.Second},
 		{Cell: "fail", Err: errors.New("deploy failed")},
-		{Cell: "a", ReportPath: filepath.Join(dir, "a.html"), Report: repA},
+		{Cell: "a", ReportPath: filepath.Join(dir, "a.html"), Report: repA, Elapsed: 30 * time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +35,7 @@ func TestWriteCombined(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := string(b)
-	for _, want := range []string{"Benchmark summary", ">a<", ">b<", "deploy failed", "a.html", "b.html", "class=\"best\""} {
+	for _, want := range []string{"Benchmark summary", ">a<", ">b<", "deploy failed", "a.html", "b.html", "class=\"best\"", "total 3m20s", "1m05s", "30s"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("combined report missing %q", want)
 		}
@@ -75,6 +76,34 @@ func TestWriteIncludesTransientDip(t *testing.T) {
 	}
 }
 
+func TestWriteCombinedAborted(t *testing.T) {
+	dir := t.TempDir()
+	done := results.Report{
+		Cell: "done", SLAms: 1000, Reps: 1,
+		Runs: []results.Run{{Rep: 1, AtSLARPS: 100, Samples: []results.Sample{{VUs: 10, RPS: 100, P95Ms: 200}}}},
+	}
+	path, err := WriteCombined(dir, 90*time.Second, []CombinedEntry{
+		{Cell: "pending", Aborted: true, Err: context.Canceled},
+		{Cell: "done", ReportPath: filepath.Join(dir, "done.html"), Report: done, Elapsed: 30 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"1 cancelled", "cancelled — did not run", ">pending<", "done.html"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("combined report missing %q", want)
+		}
+	}
+	if strings.Index(out, ">done<") > strings.Index(out, ">pending<") {
+		t.Fatal("cancelled rows should sort after finished rows")
+	}
+}
+
 func TestWriteCombinedMarksDips(t *testing.T) {
 	dir := t.TempDir()
 	rep := results.Report{
@@ -88,7 +117,7 @@ func TestWriteCombinedMarksDips(t *testing.T) {
 			},
 		}},
 	}
-	path, err := WriteCombined(dir, []CombinedEntry{
+	path, err := WriteCombined(dir, 0, []CombinedEntry{
 		{Cell: rep.Cell, ReportPath: filepath.Join(dir, "read.html"), Report: rep},
 	})
 	if err != nil {
@@ -112,6 +141,7 @@ func TestWriteOverSLAShowsPeak(t *testing.T) {
 		Cell:        "node:postgres:read",
 		SLAms:       1000,
 		Reps:        1,
+		ElapsedSec:  125,
 		VUs:         []int{100, 200},
 		Runs: []results.Run{{
 			Rep: 1, AtSLARPS: 0, BreakVUs: 100,
@@ -130,7 +160,7 @@ func TestWriteOverSLAShowsPeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := string(b)
-	for _, want := range []string{"no step met the SLA", "267.62", "1200.4", "none <small>over SLA</small>", "no rep met the SLA"} {
+	for _, want := range []string{"no step met the SLA", "267.62", "1200.4", "none <small>over SLA</small>", "no rep met the SLA", "2m05s"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("over-SLA report missing %q", want)
 		}
@@ -153,7 +183,7 @@ func TestWriteCombinedOverSLA(t *testing.T) {
 			{VUs: 200, RPS: 267.62, P95Ms: 1200.4},
 		}}},
 	}
-	path, err := WriteCombined(dir, []CombinedEntry{
+	path, err := WriteCombined(dir, 0, []CombinedEntry{
 		{Cell: "over", ReportPath: filepath.Join(dir, "over.html"), Report: over},
 		{Cell: "pass", ReportPath: filepath.Join(dir, "pass.html"), Report: pass},
 	})

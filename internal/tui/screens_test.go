@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -556,12 +558,12 @@ func TestRunningStageLine(t *testing.T) {
 	m.current = exec.Event{Index: 2, Total: len(suite.TableB()), Cell: "go:mysql:read", Stage: "warm"}
 
 	out := m.View()
-	for _, want := range []string{"✓ cleanup", "✓ deploy", "✓ health", "◉ warm", "○ run"} {
+	for _, want := range []string{"✓ pre-cleanup", "✓ deploy", "✓ health", "◉ warm", "○ run", "○ delete"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("running screen missing %q:\n%s", want, out)
 		}
 	}
-	for _, unwanted := range []string{"CELL PIPELINE", "○ report", "○ delete", "○ done"} {
+	for _, unwanted := range []string{"CELL PIPELINE", "○ report", "○ done"} {
 		if strings.Contains(out, unwanted) {
 			t.Fatalf("running screen should not show %q:\n%s", unwanted, out)
 		}
@@ -600,6 +602,78 @@ func TestResultsCombinedReport(t *testing.T) {
 	for _, want := range []string{"COMBINED REPORT", "litebenchy-summary.html", "c opens the comparison page"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("combined result page missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestResultsShowsCancelled(t *testing.T) {
+	m := baseModel()
+	m.screen = scrResults
+	m.runErr = context.Canceled
+	m.totalElapsed = 90 * time.Second
+	m.results = []exec.Result{
+		{Cell: "one", Report: sampleReport(), ReportPath: "results/one.html", Elapsed: 30 * time.Second},
+		{Cell: "two", Aborted: true, Err: context.Canceled},
+	}
+	m.resultCursor = 1
+
+	out := m.View()
+	for _, want := range []string{"run cancelled", "cancelled — did not run", "cancelled before it ran"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("cancelled results missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "✕ context canceled") {
+		t.Fatalf("cancelled run should not show a raw context error:\n%s", out)
+	}
+}
+
+func TestStageLineLifecycle(t *testing.T) {
+	out := stageLine("run")
+	for _, want := range []string{"✓ pre-cleanup", "✓ deploy", "✓ health", "✓ warm", "◉ run", "○ delete"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stage line missing %q:\n%s", want, out)
+		}
+	}
+
+	out = stageLine("delete")
+	for _, want := range []string{"✓ pre-cleanup", "✓ run", "◉ delete"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("delete stage line missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunningShowsElapsed(t *testing.T) {
+	m := baseModel()
+	m.path = "url"
+	m.screen = scrRunning
+	m.plan = exec.Plan{
+		Mode: exec.ModeURL, Targets: []exec.Target{{URL: "https://one.example.com", Label: "one"}},
+		Profile: suite.Profiles()[1],
+	}
+	m.startTime = time.Now().Add(-95 * time.Second)
+	m.now = time.Now()
+	m.current = exec.Event{Index: 1, Total: 1, Cell: "one", Stage: "run"}
+
+	out := m.View()
+	if !strings.Contains(out, "1m35s elapsed") {
+		t.Fatalf("running screen missing elapsed:\n%s", out)
+	}
+}
+
+func TestResultsShowsElapsed(t *testing.T) {
+	m := baseModel()
+	m.screen = scrResults
+	m.totalElapsed = 2*time.Minute + 5*time.Second
+	m.results = []exec.Result{{
+		Cell: "one", Report: sampleReport(), ReportPath: "results/one.html", Elapsed: 42 * time.Second,
+	}}
+
+	out := m.View()
+	for _, want := range []string{"TOTAL ELAPSED", "2m05s", "ELAPSED", "42s"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("results screen missing elapsed %q:\n%s", want, out)
 		}
 	}
 }
