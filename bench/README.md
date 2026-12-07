@@ -18,6 +18,11 @@ Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 | Python | `uvicorn` + raw ASGI (`asyncpg`/`aiomysql`/`aiosqlite`) | `apps/python/Dockerfile` |
 | PHP | FrankenPHP (Caddy + PHP) + PDO | `apps/php/Dockerfile` |
 
+> **Baseline, not a leaderboard.** Every stack runs the same minimal app, work, and DB budget,
+> with no CPU/memory caps and one process per visible CPU. That makes the comparison fair, but
+> real-world performance depends on framework, queries, caching, proxy/TLS, and tuning — use
+> these numbers as a starting point.
+
 ## Routes
 
 | Route | Work |
@@ -28,6 +33,8 @@ Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 | `GET /db?id=N` | one row from `items` via `DB_ENGINE` |
 | `POST /write` | insert one small row into `writes` (durable), returns `{"ok":true,"id":N}` |
 | `GET /health` | readiness |
+| `GET /info` | self-reported runtime config (JSON) |
+| `GET /` | landing page with the same config block |
 
 The human-facing page is rendered from `home.html` and links to the Litebenchy docs at <https://litebenchy.e4dx.com>. Edit `home.html`, then run `.\scripts\sync-home.ps1` to copy it into every app before rebuilding.
 
@@ -42,10 +49,36 @@ The human-facing page is rendered from `home.html` and links to the Litebenchy d
 | `DB_PORT` | — | default `3306`/`5432` per engine |
 | `DB_USER` / `DB_PASS` / `DB_NAME` | — | default `bench` |
 | `DB_PATH` | — | SQLite file (default `/data/bench.db`) |
-| `DB_POOL` | int | pool size (default 10) |
+| `DB_POOL` | int | total connection budget (default 20; split across workers) |
 | `PORT` | int | listen port (default 8080) |
 
 `DB_DSN` works as an override where the driver supports it (Go, PHP). Each app **seeds itself on boot** (creates `items`, inserts 10,000 rows if empty) and retries the DB for up to 60 s.
+
+## Resource defaults
+
+litebenchy deploys every fixture with **no CPU or memory cap**
+(`memory_limit_mb: 0`, `cpu_limit: 0` in the LiteBin deploy request). Otherwise
+the node defaults (256 MiB / 0.5 vCPU, or 1024 MiB / 1.0 vCPU on larger hosts)
+would cap the benchmark before the stack does. Compose-level limits still win.
+
+| Stack | Concurrency | DB pool (compose) | Notes |
+|---|---|---|---|
+| Go | `GOMAXPROCS` = host CPUs | 20 (8 SQLite) | `net/http`, `ReadHeaderTimeout` 5s |
+| Rust | Tokio workers = host CPUs | 20 (8 SQLite) | axum + sqlx |
+| Node | 1 event-loop core (no cluster) | 20; SQLite single synchronous connection | libuv threadpool 4 |
+| Python | uvicorn workers = cores | 20 total, split per worker | no uvloop, no concurrency limit |
+| PHP | FrankenPHP threads = host CPUs | PDO persistent per thread | classic mode, not worker mode |
+
+DB servers:
+
+| Engine | Version | App pool | Server limit | Memory / durability |
+|---|---|---|---|---|
+| SQLite | in-process | 20 | single writer (WAL) | `synchronous=FULL`, `busy_timeout=5000` |
+| MySQL | 8.4 | 20 | `max_connections=151` | buffer pool 64MB, redo log 32MB, `flush_log_at_trx_commit=1` |
+| Postgres | 17 | 20 | `max_connections=151` | `shared_buffers=64MB`, `synchronous_commit=on`, `fsync=on`, `max_wal_size=256MB` |
+
+Tune with `DB_POOL`, `GOMAXPROCS`, `UV_THREADPOOL_SIZE`, uvicorn flags, or
+FrankenPHP threads. Keep them identical across stacks when comparing.
 
 ## Run locally
 

@@ -28,6 +28,16 @@
     </p>
   </div>
 
+  <section class="baseline">
+    <span class="k">A baseline, not a leaderboard</span>
+    <p>
+      Every fixture runs the same minimal app, the same deterministic work, and the same DB budget,
+      with no CPU or memory caps. That makes the comparison fair — but it is still a <b>baseline</b>.
+      Real-world performance depends on your framework, query patterns, caching, payloads,
+      proxy/TLS setup, and tuning. Use these numbers as a starting point, not a verdict.
+    </p>
+  </section>
+
   <nav class="doc-nav">
     <a href="#quick-start">Quick start</a>
     <a href="#how-it-works">How it works</a>
@@ -213,6 +223,11 @@
       web-stack capacity. Each exposes the same routes and returns the same deterministic
       <code>/hello</code> bundle.
     </p>
+    <p>
+      All fixtures share the same contract and settings (see <b>Fixture settings</b>), so the
+      comparison is fair — but it is a <b>baseline</b>. Real apps differ by framework, query
+      patterns, caching, payloads, proxy/TLS setup, and tuning.
+    </p>
 
     <h3>Table A — stack floor</h3>
     <p>Five runtime floors, no database, measured on <code>GET /hello</code>.</p>
@@ -221,7 +236,7 @@
       <li>Rust — <code>axum</code> + Tokio</li>
       <li>Node — <code>node:http</code></li>
       <li>Python — <code>uvicorn</code> + minimal ASGI</li>
-      <li>PHP — FrankenPHP worker mode</li>
+      <li>PHP — FrankenPHP (classic thread pool)</li>
     </ul>
 
     <h3>Table B — database floor</h3>
@@ -237,6 +252,38 @@
       <li>Postgres — <code>synchronous_commit=on</code>, <code>fsync=on</code></li>
     </ul>
 
+    <h3>Fixture settings</h3>
+    <p>
+      Every fixture is deployed with no CPU or memory cap — <code>memory_limit_mb: 0</code> and
+      <code>cpu_limit: 0</code>, LiteBin's “unlimited” — so node defaults do not cap the benchmark.
+      Each app reports the values it actually sees at <code>/info</code> and in the
+      <b>runtime config</b> block on its landing page; litebenchy records the same data in the
+      per-cell report. These are deliberate floors, not tuned winners:
+    </p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Stack</th><th>Concurrency</th><th>DB pool</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Go</td><td><code>GOMAXPROCS</code> = host CPUs</td><td>20 (8 SQLite)</td><td><code>net/http</code>, 5s read-header timeout</td></tr>
+        <tr><td>Rust</td><td>Tokio workers = host CPUs</td><td>20 (8 SQLite)</td><td>axum + sqlx</td></tr>
+        <tr><td>Node</td><td>1 event-loop core</td><td>20; SQLite single synchronous</td><td>libuv threadpool 4</td></tr>
+        <tr><td>Python</td><td>uvicorn workers = cores</td><td>20 total, split per worker</td><td>no uvloop, no concurrency limit</td></tr>
+        <tr><td>PHP</td><td>FrankenPHP threads = host CPUs</td><td>PDO persistent per thread</td><td>classic mode, not worker mode</td></tr>
+      </tbody>
+    </table></div>
+    <p>DB servers:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Engine</th><th>Version</th><th>App pool</th><th>Server limit</th><th>Memory / durability</th></tr></thead>
+      <tbody>
+        <tr><td>SQLite</td><td>in-process</td><td>20</td><td>single writer (WAL)</td><td><code>synchronous=FULL</code>, <code>busy_timeout=5000</code></td></tr>
+        <tr><td>MySQL</td><td>8.4</td><td>20</td><td><code>max_connections=151</code></td><td>buffer pool 64MB, redo 32MB, <code>flush_log_at_trx_commit=1</code></td></tr>
+        <tr><td>Postgres</td><td>17</td><td>20</td><td><code>max_connections=151</code></td><td><code>shared_buffers=64MB</code>, <code>synchronous_commit=on</code>, <code>fsync=on</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>
+      Tune with <code>DB_POOL</code>, <code>GOMAXPROCS</code>, <code>UV_THREADPOOL_SIZE</code>,
+      uvicorn flags, or FrankenPHP threads — and keep them identical across stacks when comparing.
+    </p>
+
     <h3>Routes</h3>
     <div class="table-wrap"><table>
       <thead><tr><th>Route</th><th>Work</th></tr></thead>
@@ -246,6 +293,8 @@
         <tr><td><code>GET /db?id=N</code></td><td>One row from the configured database.</td></tr>
         <tr><td><code>POST /write</code></td><td>One durable insert; returns the new row id.</td></tr>
         <tr><td><code>GET /health</code></td><td>Readiness check.</td></tr>
+        <tr><td><code>GET /info</code></td><td>Self-reported runtime config (JSON).</td></tr>
+        <tr><td><code>GET /</code></td><td>Landing page with the same runtime config block.</td></tr>
       </tbody>
     </table></div>
 
@@ -270,6 +319,7 @@
       <li>The target is hit <b>as deployed</b>; any reverse proxy, CDN, or TLS terminator is included.</li>
       <li>Reads are <b>warm-cache</b>. SQLite is in-process; MySQL and Postgres are networked.</li>
       <li>Real pages fan out to many endpoints and arrive in bursts — treat At-SLA RPS as a capacity ceiling.</li>
+      <li><b>Baseline only</b> — the same minimal app and settings across stacks; real deployments differ by framework, queries, caching, proxy/TLS, and tuning.</li>
     </ul>
   </section>
 

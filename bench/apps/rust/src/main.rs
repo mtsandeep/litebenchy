@@ -30,6 +30,21 @@ enum Db {
 #[derive(Clone)]
 struct AppState {
     db: Arc<Db>,
+    info: Arc<RuntimeInfo>,
+}
+
+#[derive(Serialize, Clone)]
+struct RuntimeInfo {
+    runtime: String,
+    cpu: usize,
+    workers: usize,
+    concurrency: String,
+    pool_per_worker: u32,
+    pool_total: u32,
+    database: String,
+    max_connections: i64,
+    cpu_limit: String,
+    memory_limit: String,
 }
 
 #[derive(Serialize)]
@@ -134,7 +149,7 @@ fn row_post(path: &str, desc: &str) -> String {
     )
 }
 
-async fn home() -> Html<String> {
+async fn home(State(st): State<AppState>) -> Html<String> {
     let engine = std::env::var("DB_ENGINE").unwrap_or_else(|_| "none".to_string());
     let mut icons = icon_span("rust", "Rust");
     let mut facts = fact("runtime", "rust");
@@ -171,8 +186,177 @@ async fn home() -> Html<String> {
         .replace("{{ICONS}}", &icons)
         .replace("{{FACTS}}", &facts)
         .replace("{{ROWS}}", &rows)
+        .replace("{{CONFIG}}", &config_html(&st.info))
         .replace("{{COUNT}}", count);
     Html(page)
+}
+
+async fn info_handler(State(st): State<AppState>) -> Json<RuntimeInfo> {
+    Json((*st.info).clone())
+}
+
+fn config_html(info: &RuntimeInfo) -> String {
+    let mut items = vec![
+        config_item("cpu", &format!("{} visible cores", info.cpu)),
+        config_item("workers", &info.concurrency),
+    ];
+    if info.database == "none" {
+        items.push(config_item("db pool", "n/a"));
+        items.push(config_item("database", "none"));
+    } else {
+        items.push(config_item("db pool", &pool_text(info)));
+        items.push(config_item("database", &db_text(info)));
+    }
+    items.push(config_item(
+        "limits",
+        &format!("{} cpu · {} mem", info.cpu_limit, info.memory_limit),
+    ));
+    items.join("")
+}
+
+fn config_item(k: &str, v: &str) -> String {
+    format!(
+        "<div class=\"cfg-item\"><span class=\"k\">{k}</span><span class=\"v\">{}</span></div>",
+        html_escape(v)
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn pool_text(info: &RuntimeInfo) -> String {
+    if info.pool_total == 0 {
+        return "n/a".to_string();
+    }
+    if info.pool_per_worker == info.pool_total {
+        format!("{} / process · {} total", info.pool_per_worker, info.pool_total)
+    } else {
+        format!("{} / worker · {} total", info.pool_per_worker, info.pool_total)
+    }
+}
+
+fn db_text(info: &RuntimeInfo) -> String {
+    if info.database.starts_with("sqlite") {
+        return format!("{} · single writer", info.database);
+    }
+    if info.max_connections > 0 {
+        return format!("{} · {} max conns", info.database, info.max_connections);
+    }
+    info.database.clone()
+}
+
+fn read_trim(path: &str) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+}
+
+fn cgroup_cpu_limit() -> String {
+    if let Some(v) = read_trim("/sys/fs/cgroup/cpu.max") {
+        let f: Vec<&str> = v.split_whitespace().collect();
+        if f.len() == 2 {
+            if f[0] == "max" {
+                return "unlimited".to_string();
+            }
+            if let (Ok(q), Ok(p)) = (f[0].parse::<f64>(), f[1].parse::<f64>()) {
+                if q > 0.0 && p > 0.0 {
+                    return format!("{:.2} cores", q / p);
+                }
+            }
+        }
+    }
+    "unlimited".to_string()
+}
+
+fn cgroup_memory_limit() -> String {
+    for path in ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"] {
+        if let Some(v) = read_trim(path) {
+            if v == "max" {
+                return "unlimited".to_string();
+            }
+            if let Ok(n) = v.parse::<i64>() {
+                if n > 0 && n < (1_i64 << 60) {
+                    return format!("{} MB", n / (1024 * 1024));
+                }
+            }
+        }
+    }
+    "unlimited".to_string()
+}
+
+fn db_pool_size() -> u32 {
+    env_or("DB_POOL", "20").parse::<u32>().unwrap_or(20)
+}
+
+async fn gather_info(db: &Db) -> RuntimeInfo {
+    let cpu = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let mut info = RuntimeInfo {
+        runtime: "rust".to_string(),
+        cpu,
+        workers: cpu,
+        concurrency: format!("tokio {cpu} workers"),
+        pool_per_worker: 0,
+        pool_total: 0,
+        database: "none".to_string(),
+        max_connections: 0,
+        cpu_limit: cgroup_cpu_limit(),
+        memory_limit: cgroup_memory_limit(),
+    };
+    match db {
+        Db::None => {}
+        Db::Pg(pool) => {
+            info.pool_per_worker = db_pool_size();
+            info.pool_total = info.pool_per_worker;
+            let v = sqlx::query_scalar::<_, String>("SELECT current_setting('server_version')")
+                .fetch_one(pool)
+                .await
+                .unwrap_or_default();
+            let mc = sqlx::query_scalar::<_, i64>(
+                "SELECT setting::int FROM pg_settings WHERE name = 'max_connections'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            info.database = format!("postgres {}", first_field(&v));
+            info.max_connections = mc;
+        }
+        Db::My(pool) => {
+            info.pool_per_worker = db_pool_size();
+            info.pool_total = info.pool_per_worker;
+            let v = sqlx::query_scalar::<_, String>("SELECT VERSION()")
+                .fetch_one(pool)
+                .await
+                .unwrap_or_default();
+            let mc = sqlx::query_as::<_, (String, String)>(
+                "SHOW VARIABLES LIKE 'max_connections'",
+            )
+            .fetch_one(pool)
+            .await
+            .ok()
+            .and_then(|(_, v)| v.parse::<i64>().ok())
+            .unwrap_or(0);
+            info.database = format!("mysql {}", first_field(&v));
+            info.max_connections = mc;
+        }
+        Db::Sqlite(pool) => {
+            info.pool_per_worker = db_pool_size();
+            info.pool_total = info.pool_per_worker;
+            let v = sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
+                .fetch_one(pool)
+                .await
+                .unwrap_or_default();
+            info.database = format!("sqlite {v}");
+        }
+    }
+    info
+}
+
+fn first_field(s: &str) -> String {
+    s.split([' ', '-']).next().unwrap_or("").to_string()
 }
 
 async fn write_handler(State(st): State<AppState>) -> impl IntoResponse {
@@ -247,7 +431,7 @@ async fn connect(engine: &str) -> Result<Db, String> {
     let user = env_or("DB_USER", "bench");
     let pass = env_or("DB_PASS", "bench");
     let name = env_or("DB_NAME", "bench");
-    let pool_size = env_or("DB_POOL", "10").parse::<u32>().unwrap_or(10);
+    let pool_size = env_or("DB_POOL", "20").parse::<u32>().unwrap_or(20);
     let deadline = Instant::now() + Duration::from_secs(60);
 
     loop {
@@ -375,10 +559,15 @@ async fn main() {
         }
     };
 
-    let state = AppState { db: Arc::new(db) };
+    let info = Arc::new(gather_info(&db).await);
+    let state = AppState {
+        db: Arc::new(db),
+        info,
+    };
     let app = Router::new()
         .route("/hello", get(hello))
         .route("/", get(home))
+        .route("/info", get(info_handler))
         .route("/db", get(db_handler))
         .route("/write", post(write_handler))
         .route("/health", get(health))

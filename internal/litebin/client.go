@@ -283,13 +283,17 @@ func (c *Client) GetProject(ctx context.Context, id string) (Project, error) {
 	return Project{}, err
 }
 
-// DeployImage deploys a registry image without building.
+// DeployImage deploys a registry image without building. Resource limits are
+// set to 0 (LiteBin's "unlimited"), so a benchmark is not capped below the
+// node's full capacity.
 func (c *Client) DeployImage(ctx context.Context, projectID, image string, port int) (DeployResult, error) {
 	body, _ := json.Marshal(map[string]any{
 		"project_id":        projectID,
 		"image":             image,
 		"port":              port,
 		"auto_stop_enabled": false,
+		"memory_limit_mb":   0,
+		"cpu_limit":         0,
 	})
 	b, err := c.request(ctx, http.MethodPost, "/deploy", bytes.NewReader(body), "application/json")
 	if err != nil {
@@ -303,13 +307,17 @@ func (c *Client) DeployImage(ctx context.Context, projectID, image string, port 
 	return out, nil
 }
 
-// DeployCompose deploys a multi-service compose project.
+// DeployCompose deploys a multi-service compose project. Form-level limits are
+// set to 0 (LiteBin's "unlimited") so the benchmark is not capped below the
+// node's full capacity; compose-level limits still win when present.
 func (c *Client) DeployCompose(ctx context.Context, projectID, compose string) (DeployResult, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	_ = mw.WriteField("project_id", projectID)
 	_ = mw.WriteField("auto_stop_enabled", "false")
 	_ = mw.WriteField("strip_host_ports", "true")
+	_ = mw.WriteField("memory_limit_mb", "0")
+	_ = mw.WriteField("cpu_limit", "0")
 	fw, err := mw.CreateFormFile("compose", "docker-compose.yml")
 	if err != nil {
 		return DeployResult{}, err

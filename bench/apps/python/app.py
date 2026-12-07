@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import json
 import os
 import random
@@ -8,9 +9,18 @@ from pathlib import Path
 import time
 from urllib.parse import parse_qs
 
+try:
+    import fcntl
+except ImportError:  # non-Linux dev machines
+    fcntl = None
+
 ENGINE = (os.environ.get("DB_ENGINE") or "none").lower()
 PORT = int(os.environ.get("PORT", "8080"))
-POOL = int(os.environ.get("DB_POOL", "10"))
+# One uvicorn worker per visible CPU; DB_POOL is the total connection budget,
+# split across workers so every stack keeps the same ~20 connections.
+WORKERS = max(1, int(os.environ.get("UVICORN_WORKERS") or os.cpu_count() or 1))
+TOTAL_POOL = max(1, int(os.environ.get("DB_POOL", "20")))
+POOL = max(1, TOTAL_POOL // WORKERS)
 ROWS = 10000
 PAYLOAD = "abcdefghij" * 20  # 200 chars
 
@@ -86,14 +96,143 @@ def home_html() -> str:
         HOME_HTML.replace("{{ICONS}}", icons)
         .replace("{{FACTS}}", facts)
         .replace("{{ROWS}}", rows)
+        .replace("{{CONFIG}}", config_html())
         .replace("{{COUNT}}", count)
     )
+
+
+def read_trim(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def cgroup_cpu_limit() -> str:
+    v = read_trim("/sys/fs/cgroup/cpu.max")
+    if v:
+        parts = v.split()
+        if len(parts) == 2:
+            if parts[0] == "max":
+                return "unlimited"
+            try:
+                q, p = float(parts[0]), float(parts[1])
+                if q > 0 and p > 0:
+                    return f"{q / p:.2f} cores"
+            except ValueError:
+                pass
+    return "unlimited"
+
+
+def cgroup_memory_limit() -> str:
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        v = read_trim(path)
+        if not v:
+            continue
+        if v == "max":
+            return "unlimited"
+        try:
+            n = int(v)
+        except ValueError:
+            continue
+        if 0 < n < (1 << 60):
+            return f"{n // (1024 * 1024)} MB"
+    return "unlimited"
+
+
+def first_field(s: str) -> str:
+    return (s or "").replace("-", " ").split(" ")[0]
+
+
+async def gather_info() -> dict:
+    cpu = os.cpu_count() or 1
+    out = {
+        "runtime": f"python {sys.version.split()[0]}",
+        "cpu": cpu,
+        "workers": WORKERS,
+        "concurrency": f"uvicorn {WORKERS} workers",
+        "pool_per_worker": 0,
+        "pool_total": 0,
+        "database": "none",
+        "max_connections": 0,
+        "cpu_limit": cgroup_cpu_limit(),
+        "memory_limit": cgroup_memory_limit(),
+    }
+    if ENGINE == "none":
+        return out
+    out["pool_per_worker"] = POOL
+    out["pool_total"] = POOL * WORKERS
+    try:
+        if ENGINE == "postgres":
+            async with pg_pool.acquire() as conn:
+                v = await conn.fetchval("SHOW server_version")
+                mc = await conn.fetchval("SHOW max_connections")
+            out["database"] = f"postgres {first_field(v)}"
+            out["max_connections"] = int(mc or 0)
+        elif ENGINE == "mysql":
+            async with my_pool.acquire() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute("SELECT VERSION()")
+                    v = (await cur.fetchone())[0]
+                    await cur.execute("SHOW VARIABLES LIKE 'max_connections'")
+                    row = await cur.fetchone()
+                    mc = row[1] if row else 0
+            out["database"] = f"mysql {first_field(v)}"
+            out["max_connections"] = int(mc or 0)
+        elif ENGINE == "sqlite":
+            conn = await sqlite_q.get()
+            try:
+                async with conn.execute("SELECT sqlite_version()") as cur:
+                    v = (await cur.fetchone())[0]
+            finally:
+                sqlite_q.put_nowait(conn)
+            out["database"] = f"sqlite {v}"
+    except Exception as e:  # noqa: BLE001
+        print(f"info: {e}", file=sys.stderr, flush=True)
+    return out
+
+
+def config_item(k: str, v: str) -> str:
+    return f'<div class="cfg-item"><span class="k">{k}</span><span class="v">{html.escape(v)}</span></div>'
+
+
+def config_html() -> str:
+    items = [
+        config_item("cpu", f"{INFO.get('cpu', 0)} visible cores"),
+        config_item("workers", INFO.get("concurrency", "")),
+    ]
+    if INFO.get("database", "none") == "none":
+        items += [config_item("db pool", "n/a"), config_item("database", "none")]
+    else:
+        items += [config_item("db pool", pool_text()), config_item("database", db_text())]
+    items.append(config_item("limits", f"{INFO.get('cpu_limit')} cpu · {INFO.get('memory_limit')} mem"))
+    return "".join(items)
+
+
+def pool_text() -> str:
+    per = INFO.get("pool_per_worker", 0)
+    total = INFO.get("pool_total", 0)
+    if not total:
+        return "n/a"
+    if per == total:
+        return f"{per} / process · {total} total"
+    return f"{per} / worker · {total} total"
+
+
+def db_text() -> str:
+    db = INFO.get("database", "none")
+    if db.startswith("sqlite"):
+        return f"{db} · single writer"
+    mc = INFO.get("max_connections", 0)
+    return f"{db} · {mc} max conns" if mc else db
 
 
 pg_pool = None
 my_pool = None
 sqlite_q: asyncio.Queue | None = None
 query_by_id = None
+INFO: dict = {}
 
 
 def _sha256_16() -> str:
@@ -221,6 +360,19 @@ async def seed() -> None:
             sqlite_q.put_nowait(conn)
 
 
+async def seed_locked() -> None:
+    """Seed once across uvicorn workers (file lock; startup only)."""
+    if fcntl is None:
+        await seed()
+        return
+    with open("/tmp/litebenchy-seed.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            await seed()
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 async def db_fetch_one(item_id: int):
     if ENGINE == "postgres":
         async with pg_pool.acquire() as conn:
@@ -272,6 +424,7 @@ async def send_html(send, status: int, text: str) -> None:
 
 
 async def app(scope, receive, send):
+    global INFO
     if scope["type"] == "lifespan":
         while True:
             msg = await receive()
@@ -281,7 +434,7 @@ async def app(scope, receive, send):
                     for _ in range(60):
                         try:
                             await init_db()
-                            await seed()
+                            await seed_locked()
                             print(f"seeded {ROWS} rows (engine={ENGINE})", flush=True)
                             ready = True
                             break
@@ -292,6 +445,7 @@ async def app(scope, receive, send):
                     if not ready:
                         print("db init failed; refusing to start", file=sys.stderr, flush=True)
                         raise RuntimeError("db init failed")
+                INFO = await gather_info()
                 await send({"type": "lifespan.startup.complete"})
             elif msg["type"] == "lifespan.shutdown":
                 await send({"type": "lifespan.shutdown.complete"})
@@ -306,6 +460,10 @@ async def app(scope, receive, send):
 
     if path == "/":
         await send_html(send, 200, home_html())
+        return
+
+    if path == "/info":
+        await send_json(send, 200, INFO)
         return
 
     if path == "/hello":

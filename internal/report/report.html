@@ -139,6 +139,7 @@
     <div><span>Step</span> <b>{{.Rep.Duration}}</b></div>
     <div><span>Reps</span> <b>{{.Rep.Reps}}</b></div>
     <div><span>Run time</span> <b>{{secs .Rep.ElapsedSec}}</b></div>
+    {{if .Rep.Runtime}}<div><span>Runtime</span> <b>{{.Rep.Runtime.Summary}}</b></div>{{end}}
     <div><span>VU steps</span> <b>{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}</b></div>
   </div>
 

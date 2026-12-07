@@ -9,6 +9,11 @@ if ($path === '/') {
     return;
 }
 
+if ($path === '/info') {
+    json_response(200, runtime_info());
+    return;
+}
+
 if ($path === '/hello') {
     $resp = [
         'ok' => true,

@@ -266,7 +266,7 @@ func Compose(c Cell) string {
 	b.WriteString("      DB_ENGINE: " + c.DB + "\n")
 	if c.DB == "sqlite" {
 		b.WriteString("      DB_PATH: /data/bench.db\n")
-		b.WriteString("      DB_POOL: \"8\"\n")
+		b.WriteString("      DB_POOL: \"20\"\n")
 		b.WriteString("    volumes:\n")
 		b.WriteString("      - bench-data:/data\n")
 	} else {
@@ -315,7 +315,7 @@ func Compose(c Cell) string {
 		b.WriteString("      - -c\n")
 		b.WriteString("      - shared_buffers=64MB\n")
 		b.WriteString("      - -c\n")
-		b.WriteString("      - max_connections=100\n")
+		b.WriteString("      - max_connections=151\n")
 		b.WriteString("      - -c\n")
 		b.WriteString("      - synchronous_commit=on\n")
 		b.WriteString("      - -c\n")

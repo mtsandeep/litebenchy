@@ -3,9 +3,11 @@ package exec
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -141,10 +143,12 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			}
 			emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Message: "starting"})
 			start := time.Now()
+			info := fetchRuntimeInfo(ctx, originOf(t.URL), plan.Insecure)
 			cfg := cfgFor(plan, label, t.URL, method, t.Body, t)
 			rep, err := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
 				emit(Event{Index: i + 1, Total: len(plan.Targets), Cell: label, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
 			})
+			rep.Runtime = info
 			res := Result{Cell: label, Report: rep, Err: err}
 			if err == nil {
 				path, werr := report.Write(plan.OutDir, rep)
@@ -232,6 +236,7 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			out = append(out, Result{Cell: label, Err: err})
 			continue
 		}
+		cellInfo := fetchRuntimeInfo(ctx, base, plan.Insecure)
 
 		for j, phase := range cellPhases(cell) {
 			plabel := phaseLabel(cell, phase)
@@ -250,6 +255,7 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			rep, runErr := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
 				emit(Event{Index: i + 1, Total: len(plan.Cells), Cell: plabel, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
 			})
+			rep.Runtime = cellInfo
 			res := Result{Cell: plabel, Report: rep, Err: runErr}
 			if runErr == nil {
 				path, werr := report.Write(plan.OutDir, rep)
@@ -327,6 +333,37 @@ func cleanup(client *litebin.Client, projectID string) {
 
 func joinURL(base, path string) string {
 	return strings.TrimRight(base, "/") + path
+}
+
+func originOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// fetchRuntimeInfo reads the fixture's self-reported config. Targets without
+// /info (any normal app) are ignored.
+func fetchRuntimeInfo(ctx context.Context, base string, insecure bool) *results.RuntimeInfo {
+	c := httpClient(insecure)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinURL(base, "/info"), nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var info results.RuntimeInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil
+	}
+	return &info
 }
 
 func httpClient(insecure bool) *http.Client {

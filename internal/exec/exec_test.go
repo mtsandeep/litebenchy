@@ -3,6 +3,9 @@ package exec
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"litebenchy/internal/litebin"
@@ -62,6 +65,38 @@ func TestAbortedSuiteFromPhase(t *testing.T) {
 		if got[i].Cell != w || !got[i].Aborted {
 			t.Fatalf("aborted %d = %+v, want %s", i, got[i], w)
 		}
+	}
+}
+
+func TestFetchRuntimeInfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/info" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"runtime":"python 3.12","cpu":4,"workers":4,` +
+			`"concurrency":"uvicorn 4 workers","pool_per_worker":5,"pool_total":20,` +
+			`"database":"postgres 17","max_connections":151,` +
+			`"cpu_limit":"unlimited","memory_limit":"unlimited"}`))
+	}))
+	defer srv.Close()
+
+	info := fetchRuntimeInfo(context.Background(), srv.URL, false)
+	if info == nil {
+		t.Fatal("info was nil")
+	}
+	if info.CPU != 4 || info.PoolTotal != 20 || info.Database != "postgres 17" {
+		t.Fatalf("info = %+v", info)
+	}
+	if got := info.Summary(); !strings.Contains(got, "4 cores") || !strings.Contains(got, "pool 20") {
+		t.Fatalf("summary = %q", got)
+	}
+
+	// A target without /info is ignored.
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
+	if info := fetchRuntimeInfo(context.Background(), plain.URL, false); info != nil {
+		t.Fatalf("expected nil info, got %+v", info)
 	}
 }
 

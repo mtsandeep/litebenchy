@@ -14,7 +14,7 @@ the tags are five different stacks, not newer versions of one image, so a floati
 | `rust` | Rust | `axum` + Tokio |
 | `node` | Node.js | `node:http` |
 | `python` | Python | `uvicorn` + minimal ASGI |
-| `php` | PHP | FrankenPHP worker mode |
+| `php` | PHP | FrankenPHP (classic thread pool) |
 
 Version tags follow the same pattern:
 

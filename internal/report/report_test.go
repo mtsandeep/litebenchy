@@ -135,6 +135,36 @@ func TestWriteCombinedMarksDips(t *testing.T) {
 	}
 }
 
+func TestWriteRuntimeInfo(t *testing.T) {
+	rep := results.Report{
+		GeneratedAt: time.Now(),
+		Cell:        "go:postgres:read",
+		SLAms:       1000,
+		Reps:        1,
+		VUs:         []int{100},
+		Runtime: &results.RuntimeInfo{
+			Runtime: "go go1.26.2", CPU: 4, Workers: 4, Concurrency: "GOMAXPROCS 4",
+			PoolPerWorker: 20, PoolTotal: 20, Database: "postgres 17.2",
+			MaxConnections: 151, CPULimit: "unlimited", MemoryLimit: "unlimited",
+		},
+		Runs: []results.Run{{Rep: 1, AtSLARPS: 100, Samples: []results.Sample{{VUs: 100, RPS: 100, P95Ms: 200}}}},
+	}
+	path, err := Write(t.TempDir(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"Runtime", "go go1.26.2", "4 cores", "GOMAXPROCS 4", "pool 20", "postgres 17.2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("runtime report missing %q", want)
+		}
+	}
+}
+
 func TestWriteOverSLAShowsPeak(t *testing.T) {
 	rep := results.Report{
 		GeneratedAt: time.Now(),

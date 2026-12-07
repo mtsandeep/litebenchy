@@ -95,6 +95,10 @@ When a plan has multiple cells or URL targets, litebenchy also writes a **combin
 
 Release binaries pin the fixture images to the release tag (`mtsandeep/litebenchy:go-vX.Y.Z`), so a cached older `:go` image cannot be reused silently. Development builds use the floating `:go` tags.
 
+Suite deploys request **unlimited CPU and memory** (`0/0` in LiteBin), so node defaults do not cap a benchmark. Per-stack concurrency, DB pool sizes, and DB server settings are listed in [docs/BENCHMARK-SPEC.md](docs/BENCHMARK-SPEC.md#resource-and-runtime-settings).
+
+These fixtures are a **baseline, not a leaderboard**: same app, work, and DB budget across stacks, with no CPU/memory caps. Real-world performance still depends on framework, queries, caching, payloads, proxy/TLS, and tuning.
+
 Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
 
 During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", a live elapsed clock, and the plan progress. When done it lists each cell's at-SLA RPS, break point, elapsed time, and report path. Select a row with the arrow keys and press `Enter` or `o` to open the full HTML report in your browser.

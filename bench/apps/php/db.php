@@ -151,6 +151,155 @@ function db_info(string $db): array
     }
 }
 
+function cpu_count(): int
+{
+    $s = @file_get_contents('/proc/cpuinfo');
+    if (is_string($s)) {
+        $n = preg_match_all('/^processor\s*:/m', $s);
+        if ($n > 0) {
+            return $n;
+        }
+    }
+    return 1;
+}
+
+function read_trim(string $path): string
+{
+    $v = @file_get_contents($path);
+    return is_string($v) ? trim($v) : '';
+}
+
+function cgroup_cpu_limit(): string
+{
+    $v = read_trim('/sys/fs/cgroup/cpu.max');
+    if ($v !== '') {
+        $p = preg_split('/\s+/', $v);
+        if (is_array($p) && count($p) === 2) {
+            if ($p[0] === 'max') {
+                return 'unlimited';
+            }
+            $q = (float) $p[0];
+            $per = (float) $p[1];
+            if ($q > 0 && $per > 0) {
+                return sprintf('%.2f cores', $q / $per);
+            }
+        }
+    }
+    return 'unlimited';
+}
+
+function cgroup_memory_limit(): string
+{
+    foreach (['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'] as $path) {
+        $v = read_trim($path);
+        if ($v === '') {
+            continue;
+        }
+        if ($v === 'max') {
+            return 'unlimited';
+        }
+        $n = (int) $v;
+        if ($n > 0 && $n < (1 << 60)) {
+            return (int) ($n / (1024 * 1024)) . ' MB';
+        }
+    }
+    return 'unlimited';
+}
+
+function first_field(string $s): string
+{
+    $p = preg_split('/[ -]/', $s);
+    return is_array($p) && isset($p[0]) ? $p[0] : '';
+}
+
+function db_meta(): array
+{
+    if (db_engine() === 'none') {
+        return ['none', 0];
+    }
+    try {
+        $pdo = db_pdo();
+        switch (db_engine()) {
+            case 'postgres':
+                $v = (string) $pdo->query('SHOW server_version')->fetchColumn();
+                $mc = (int) $pdo->query('SHOW max_connections')->fetchColumn();
+                return ['postgres ' . first_field($v), $mc];
+            case 'mysql':
+                $v = (string) $pdo->query('SELECT VERSION()')->fetchColumn();
+                $row = $pdo->query("SHOW VARIABLES LIKE 'max_connections'")->fetch(PDO::FETCH_NUM);
+                return ['mysql ' . first_field($v), $row ? (int) $row[1] : 0];
+            case 'sqlite':
+                $v = (string) $pdo->query('SELECT sqlite_version()')->fetchColumn();
+                return ['sqlite ' . $v, 0];
+        }
+    } catch (Throwable $e) {
+        // fall through to the engine name only
+    }
+    return [db_engine(), 0];
+}
+
+function runtime_info(): array
+{
+    $cpu = cpu_count();
+    $threads = (int) (getenv('FRANKENPHP_NUM_THREADS') ?: $cpu);
+    [$db, $mc] = db_meta();
+    $hasDb = db_engine() !== 'none';
+    return [
+        'runtime' => 'php ' . PHP_VERSION,
+        'cpu' => $cpu,
+        'workers' => $threads,
+        'concurrency' => 'frankenphp ' . $threads . ' threads',
+        'pool_per_worker' => $hasDb ? 1 : 0,
+        'pool_total' => $hasDb ? $threads : 0,
+        'database' => $db,
+        'max_connections' => $mc,
+        'cpu_limit' => cgroup_cpu_limit(),
+        'memory_limit' => cgroup_memory_limit(),
+    ];
+}
+
+function cfg_item(string $k, string $v): string
+{
+    return '<div class="cfg-item"><span class="k">' . $k . '</span><span class="v">'
+        . htmlspecialchars($v, ENT_QUOTES) . '</span></div>';
+}
+
+function config_html(): string
+{
+    $info = runtime_info();
+    $items = [
+        cfg_item('cpu', $info['cpu'] . ' visible cores'),
+        cfg_item('workers', $info['concurrency']),
+    ];
+    if ($info['database'] === 'none') {
+        $items[] = cfg_item('db pool', 'n/a');
+        $items[] = cfg_item('database', 'none');
+    } else {
+        $items[] = cfg_item('db pool', pool_text($info));
+        $items[] = cfg_item('database', db_text($info));
+    }
+    $items[] = cfg_item('limits', $info['cpu_limit'] . ' cpu · ' . $info['memory_limit'] . ' mem');
+    return implode('', $items);
+}
+
+function pool_text(array $i): string
+{
+    if (!$i['pool_total']) {
+        return 'n/a';
+    }
+    return $i['pool_per_worker'] . ' / thread · ' . $i['pool_total'] . ' total';
+}
+
+function db_text(array $i): string
+{
+    if (str_starts_with($i['database'], 'sqlite')) {
+        return $i['database'] . ' · single writer';
+    }
+    return $i['max_connections'] > 0
+        ? $i['database'] . ' · ' . $i['max_connections'] . ' max conns'
+        : $i['database'];
+}
+
 function home_html(): string
 {
     $db = db_engine();
@@ -177,8 +326,8 @@ function home_html(): string
     $rows .= row_get('/health', 'readiness check');
 
     return str_replace(
-        ['{{ICONS}}', '{{FACTS}}', '{{ROWS}}', '{{COUNT}}'],
-        [$icons, $facts, $rows, $count],
+        ['{{ICONS}}', '{{FACTS}}', '{{ROWS}}', '{{CONFIG}}', '{{COUNT}}'],
+        [$icons, $facts, $rows, config_html(), $count],
         home_template()
     );
 }

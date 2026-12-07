@@ -1,7 +1,9 @@
 package results
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -44,25 +46,67 @@ type Run struct {
 
 // Report is the top-level artifact written to JSON and rendered to HTML.
 type Report struct {
-	GeneratedAt  time.Time `json:"generated_at"`
-	Target       string    `json:"target"`
-	Cell         string    `json:"cell"`
-	K6Version    string    `json:"k6_version,omitempty"`
-	SLAms        int       `json:"sla_ms"`
-	ThinkSec     float64   `json:"think_sec"`
-	RealThinkSec float64   `json:"real_think_sec"`
-	SampleLimit  int       `json:"sample_limit"`
-	Method       string    `json:"method,omitempty"`
-	AuthMode     string    `json:"auth_mode,omitempty"`
-	HeaderNames  []string  `json:"header_names,omitempty"`
-	CookieNames  []string  `json:"cookie_names,omitempty"`
-	PreAuthURL   string    `json:"pre_auth_url,omitempty"`
-	Insecure     bool      `json:"insecure,omitempty"`
-	VUs          []int     `json:"vus"`
-	Duration     string    `json:"duration"`
-	Reps         int       `json:"reps"`
-	ElapsedSec   float64   `json:"elapsed_sec,omitempty"`
-	Runs         []Run     `json:"runs"`
+	GeneratedAt  time.Time    `json:"generated_at"`
+	Target       string       `json:"target"`
+	Cell         string       `json:"cell"`
+	K6Version    string       `json:"k6_version,omitempty"`
+	SLAms        int          `json:"sla_ms"`
+	ThinkSec     float64      `json:"think_sec"`
+	RealThinkSec float64      `json:"real_think_sec"`
+	SampleLimit  int          `json:"sample_limit"`
+	Method       string       `json:"method,omitempty"`
+	AuthMode     string       `json:"auth_mode,omitempty"`
+	HeaderNames  []string     `json:"header_names,omitempty"`
+	CookieNames  []string     `json:"cookie_names,omitempty"`
+	PreAuthURL   string       `json:"pre_auth_url,omitempty"`
+	Insecure     bool         `json:"insecure,omitempty"`
+	VUs          []int        `json:"vus"`
+	Duration     string       `json:"duration"`
+	Reps         int          `json:"reps"`
+	ElapsedSec   float64      `json:"elapsed_sec,omitempty"`
+	Runtime      *RuntimeInfo `json:"runtime,omitempty"`
+	Runs         []Run        `json:"runs"`
+}
+
+// RuntimeInfo is the self-reported fixture configuration from /info.
+type RuntimeInfo struct {
+	Runtime        string `json:"runtime"`
+	CPU            int    `json:"cpu"`
+	Workers        int    `json:"workers"`
+	Concurrency    string `json:"concurrency"`
+	PoolPerWorker  int    `json:"pool_per_worker"`
+	PoolTotal      int    `json:"pool_total"`
+	Database       string `json:"database"`
+	MaxConnections int    `json:"max_connections"`
+	CPULimit       string `json:"cpu_limit"`
+	MemoryLimit    string `json:"memory_limit"`
+}
+
+// Summary renders the runtime line shown in the report header.
+func (r *RuntimeInfo) Summary() string {
+	if r == nil {
+		return ""
+	}
+	parts := []string{r.Runtime}
+	if r.CPU > 0 {
+		parts = append(parts, fmt.Sprintf("%d cores", r.CPU))
+	}
+	if r.Concurrency != "" {
+		parts = append(parts, r.Concurrency)
+	}
+	if r.PoolTotal > 0 {
+		parts = append(parts, fmt.Sprintf("pool %d", r.PoolTotal))
+	}
+	if r.Database != "" && r.Database != "none" {
+		parts = append(parts, r.Database)
+	}
+	if r.CPULimit != "" {
+		parts = append(parts, "cpu "+r.CPULimit)
+	}
+	if r.MemoryLimit != "" {
+		parts = append(parts, "mem "+r.MemoryLimit)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // Summary aggregates the reps for the cell: median at-SLA RPS and the

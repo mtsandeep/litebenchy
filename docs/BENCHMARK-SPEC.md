@@ -15,6 +15,14 @@ Every fixture supports every DB, so **custom runs** (e.g. `php:mysql`) are one c
 
 The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target` (default **1000 ms**) with <5% failures. The break point is the first failing VU step above the highest passing step; a lower transient dip is ignored if a higher VU step recovers. When no step meets the SLA, the report shows the peak observed step and its p95 as an over-SLA fallback instead of zero. We also report a real-world concurrent-user estimate.
 
+## Baseline, not a leaderboard
+
+Every fixture runs the same minimal app, the same deterministic work, and the same DB budget, with
+no CPU/memory caps and one process per visible CPU (Node is one event loop by design; PHP runs
+FrankenPHP classic mode). That makes the comparison fair, but it is still a **baseline**:
+real-world performance depends on framework, query patterns, caching, payloads, proxy/TLS setup,
+and tuning. Use these numbers as a starting point, not a verdict.
+
 ---
 
 ## Why
@@ -34,6 +42,29 @@ The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target
 | `GET /db?id=N` | one row (`SELECT … WHERE id = ?`) from the configured DB |
 | `POST /write` | insert one small row into `writes` (durable), return the new id |
 | `GET /health` | readiness check |
+| `GET /info` | self-reported runtime config (JSON) |
+| `GET /` | landing page with the same runtime config block |
+
+### `/info` (self-reported config)
+
+Every fixture reports what it actually sees, so the landing page and the HTML report show the run's real config instead of assumptions:
+
+```json
+{
+  "runtime": "python 3.12",
+  "cpu": 4,
+  "workers": 4,
+  "concurrency": "uvicorn 4 workers",
+  "pool_per_worker": 5,
+  "pool_total": 20,
+  "database": "postgres 17.2",
+  "max_connections": 151,
+  "cpu_limit": "unlimited",
+  "memory_limit": "unlimited"
+}
+```
+
+`GET /` renders the same values in a **runtime config** block. litebenchy reads `/info` after the health check and records it in the per-cell report.
 
 ### `/hello` work bundle
 
@@ -75,10 +106,41 @@ Response:
 | Go | `net/http` | stdlib, single process |
 | Rust | `axum` + Tokio | single process |
 | Node | `node:http` | stdlib (leanest); Fastify/Express add overhead |
-| Python | `uvicorn` + minimal ASGI | 1 worker (1 vCPU) |
-| PHP | **FrankenPHP** (Caddy + PHP worker mode) | realistic PHP, no framework |
+| Python | `uvicorn` + minimal ASGI | workers = cores (one event loop each) |
+| PHP | **FrankenPHP** (Caddy + PHP, classic thread pool) | realistic PHP, no framework |
 
 These are **runtime floors, no framework**. Framework variants (Laravel, Express, FastAPI, Next.js) are a separate, heavier matrix and are out of scope for v1.
+
+## Resource and runtime settings
+
+Every fixture is deployed with **no CPU or memory cap**: litebenchy sends
+`memory_limit_mb: 0` and `cpu_limit: 0`, which LiteBin treats as unlimited (no
+Docker cap). Without that, the node defaults (typically 256 MiB / 0.5 vCPU)
+would cap the benchmark before the stack does. Compose-level limits still win
+if a fixture ever sets them.
+
+| Stack | Concurrency | DB pool (compose) | Notable defaults |
+|---|---|---|---|
+| Go | `GOMAXPROCS` = host CPUs | 20 (MySQL/PG), 8 (SQLite) | `net/http`, `ReadHeaderTimeout` 5s, no connection cap |
+| Rust | Tokio workers = host CPUs | 20 (MySQL/PG), 8 (SQLite) | axum + sqlx, no explicit connection cap |
+| Node | 1 event-loop core (no cluster) | 20 (MySQL/PG); SQLite single synchronous connection | libuv threadpool 4; Node HTTP defaults |
+| Python | uvicorn workers = cores | 20 total, split per worker | no uvloop; no `--limit-concurrency` |
+| PHP | FrankenPHP thread pool = host CPUs | PDO persistent, one per thread | classic mode (not worker mode) |
+
+DB servers:
+
+| Engine | Version | App pool | Server limit | Memory / durability |
+|---|---|---|---|---|
+| SQLite | in-process | 20 | single writer (WAL) | `synchronous=FULL`, `busy_timeout=5000` |
+| MySQL | 8.4 | 20 | `max_connections=151` | buffer pool 64MB, redo log 32MB, `flush_log_at_trx_commit=1` |
+| Postgres | 17 | 20 | `max_connections=151` | `shared_buffers=64MB`, `synchronous_commit=on`, `fsync=on`, `max_wal_size=256MB` |
+
+These are deliberate floors, not tuned winners. `DB_POOL` is the total
+connection budget per stack; multi-process stacks split it across workers.
+To experiment, change `DB_POOL` (compose env), `GOMAXPROCS` (Go),
+`UV_THREADPOOL_SIZE` (Node), uvicorn's `UVICORN_WORKERS` /
+`--limit-concurrency`, or FrankenPHP's `num_threads` / worker mode. Keep the
+settings identical across stacks when comparing them.
 
 ---
 
@@ -97,9 +159,9 @@ CREATE TABLE items (
 - **10,000 rows**, seeded idempotently by the app on boot (avoids mounting init scripts).
 - Query: `SELECT id, name, payload FROM items WHERE id = ?` (Postgres uses `$1`).
 - Response: `{"id":123,"name":"item-123","payload":"…"}` (~250 B).
-- Engines: **MySQL 8.x**, **Postgres 16/17**, **SQLite** (in the app container, WAL mode).
-- **Read vs write are separate cells:** `GET /db?id={id}` (random id per request) vs `POST /write` (one durable insert).
-- **DB config (durable, small-box):** MySQL `buffer-pool=64M`, `redo-log=32M`, `flush-log-at-trx-commit=1`; Postgres `shared_buffers=64MB`, `synchronous_commit=on`, `fsync=on`; SQLite WAL + **`synchronous=FULL`**.
+- Engines: **MySQL 8.4**, **Postgres 17**, **SQLite** (in the app container, WAL mode).
+- **Read vs write run on one deployment by default** (combined per database): `GET /db?id={id}` (random id per request) then `POST /write` (one durable insert). Separate read/write cells are an option on the layout screen.
+- Connection and durability settings are listed under [Resource and runtime settings](#resource-and-runtime-settings).
 
 Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Postgres are **separate containers over TCP**. That is the real deployment difference and part of the comparison.
 

@@ -11,7 +11,9 @@ import (
 
 func TestClientFlow(t *testing.T) {
 	var deployedImage string
+	var deployedMem, deployedCPU float64
 	var composeBody string
+	var composeMem, composeCPU string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/meta", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(Meta{Domain: "example.test", Version: "v1"})
@@ -27,6 +29,8 @@ func TestClientFlow(t *testing.T) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		deployedImage, _ = body["image"].(string)
+		deployedMem, _ = body["memory_limit_mb"].(float64)
+		deployedCPU, _ = body["cpu_limit"].(float64)
 		_ = json.NewEncoder(w).Encode(DeployResult{Status: "deploying", ProjectID: "bench-go", URL: ptr("https://bench-go.example.test")})
 	})
 	mux.HandleFunc("/deploy/compose", func(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +38,8 @@ func TestClientFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		composeBody = r.FormValue("project_id")
+		composeMem = r.FormValue("memory_limit_mb")
+		composeCPU = r.FormValue("cpu_limit")
 		_ = json.NewEncoder(w).Encode(DeployResult{Status: "deploying", ProjectID: composeBody})
 	})
 	mux.HandleFunc("/projects/bench-go", func(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +74,17 @@ func TestClientFlow(t *testing.T) {
 	if deployedImage != "img:go" || res.ProjectID != "bench-go" {
 		t.Fatalf("deploy response: %+v image=%q", res, deployedImage)
 	}
+	if deployedMem != 0 || deployedCPU != 0 {
+		t.Fatalf("deploy limits = %v MB / %v cpu, want unlimited (0/0)", deployedMem, deployedCPU)
+	}
 	if _, err := c.DeployCompose(ctx, "bench-go-mysql", "services:\n  app:\n    image: x\n"); err != nil {
 		t.Fatal(err)
 	}
 	if composeBody != "bench-go-mysql" {
 		t.Fatalf("compose project = %q", composeBody)
+	}
+	if composeMem != "0" || composeCPU != "0" {
+		t.Fatalf("compose limits = %q MB / %q cpu, want unlimited (0/0)", composeMem, composeCPU)
 	}
 	p, err := c.WaitRunning(ctx, "bench-go", 2e9)
 	if err != nil {

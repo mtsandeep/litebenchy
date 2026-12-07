@@ -138,6 +138,33 @@
     outline:none;
   }
   .routes{margin-top:34px}
+  .config{margin-top:34px}
+  .cfg{
+    display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+    gap:1px;
+    background:var(--rule);
+    border:1px solid var(--rule-strong);
+  }
+  .cfg-item{
+    min-width:0;
+    padding:12px 14px;
+    background:var(--panel);
+  }
+  .cfg-item .k{
+    display:block;
+    color:var(--faint);
+    font-size:11px;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+  }
+  .cfg-item .v{
+    display:block;
+    margin-top:4px;
+    color:var(--ink);
+    font-size:12px;
+    overflow-wrap:anywhere;
+  }
   .sect{
     display:flex;
     align-items:baseline;
@@ -279,6 +306,11 @@
   </section>
 
   <section class="facts">{{FACTS}}</section>
+
+  <section class="config">
+    <div class="sect"><span>runtime config</span><span>self-reported</span></div>
+    <div class="cfg">{{CONFIG}}</div>
+  </section>
 
   <section class="routes">
     <div class="sect"><span>routes</span><span>{{COUNT}}</span></div>

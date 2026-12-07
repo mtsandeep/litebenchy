@@ -1,15 +1,18 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
 
 const ENGINE = (process.env.DB_ENGINE || 'none').toLowerCase();
 const PORT = parseInt(process.env.PORT || '8080', 10);
-const POOL = parseInt(process.env.DB_POOL || '10', 10);
+const POOL = parseInt(process.env.DB_POOL || '20', 10);
 const ROWS = 10000;
 const PAYLOAD = 'abcdefghij'.repeat(20); // 200 chars
 
 let db = null;
 let queryById = null;
 let insertSql = null;
+let info = {};
 
 const CREATE_TABLE =
   'CREATE TABLE IF NOT EXISTS items (id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL, payload VARCHAR(512) NOT NULL)';
@@ -23,7 +26,7 @@ const CREATE_WRITES = {
     'CREATE TABLE IF NOT EXISTS writes (id BIGSERIAL PRIMARY KEY, ts BIGINT NOT NULL, payload VARCHAR(64) NOT NULL)',
 };
 
-const HOME_HTML = require('node:fs').readFileSync(require('node:path').join(__dirname, 'home.html'), 'utf8');
+const HOME_HTML = fs.readFileSync(require('node:path').join(__dirname, 'home.html'), 'utf8');
 
 function iconSpan(slug, label) {
   return `<img src="https://cdn.simpleicons.org/${slug}/f8f2e7" alt="${label}" title="${label}">`;
@@ -75,6 +78,7 @@ function homePage() {
   return HOME_HTML.replace('{{ICONS}}', icons)
     .replace('{{FACTS}}', facts)
     .replace('{{ROWS}}', rows)
+    .replace('{{CONFIG}}', configHtml())
     .replace('{{COUNT}}', count);
 }
 
@@ -240,6 +244,111 @@ async function handleWrite(res) {
   sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
 }
 
+function readTrim(path) {
+  try { return fs.readFileSync(path, 'utf8').trim(); } catch { return ''; }
+}
+
+function cgroupCpuLimit() {
+  const v = readTrim('/sys/fs/cgroup/cpu.max');
+  if (v) {
+    const [q, p] = v.split(/\s+/);
+    if (q === 'max') return 'unlimited';
+    const qn = parseFloat(q);
+    const pn = parseFloat(p);
+    if (qn > 0 && pn > 0) return `${(qn / pn).toFixed(2)} cores`;
+  }
+  return 'unlimited';
+}
+
+function cgroupMemoryLimit() {
+  for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+    const v = readTrim(p);
+    if (!v) continue;
+    if (v === 'max') return 'unlimited';
+    const n = parseInt(v, 10);
+    if (n > 0 && n < 2 ** 60) return `${Math.round(n / 1024 / 1024)} MB`;
+  }
+  return 'unlimited';
+}
+
+function firstField(s) {
+  return String(s || '').split(/[ -]/)[0];
+}
+
+async function gatherInfo() {
+  const cpu = (os.cpus() || []).length || 1;
+  const out = {
+    runtime: `node ${process.version}`,
+    cpu,
+    workers: 1,
+    concurrency: '1 event loop',
+    pool_per_worker: 0,
+    pool_total: 0,
+    database: 'none',
+    max_connections: 0,
+    cpu_limit: cgroupCpuLimit(),
+    memory_limit: cgroupMemoryLimit(),
+  };
+  if (!db) return out;
+  out.pool_per_worker = POOL;
+  out.pool_total = POOL;
+  try {
+    if (ENGINE === 'postgres') {
+      const v = await db.query('SHOW server_version');
+      const mc = await db.query('SHOW max_connections');
+      out.database = `postgres ${firstField(v.rows[0].server_version)}`;
+      out.max_connections = parseInt(mc.rows[0].max_connections, 10) || 0;
+    } else if (ENGINE === 'mysql') {
+      const [v] = await db.query('SELECT VERSION() AS v');
+      const [mc] = await db.query("SHOW VARIABLES LIKE 'max_connections'");
+      out.database = `mysql ${firstField(v[0].v)}`;
+      out.max_connections = parseInt(mc[0] && mc[0].Value, 10) || 0;
+    } else if (ENGINE === 'sqlite') {
+      const v = db.prepare('SELECT sqlite_version() AS v').get();
+      out.database = `sqlite ${v ? v.v : ''}`;
+    }
+  } catch (e) {
+    console.error(`info: ${e.message}`);
+  }
+  return out;
+}
+
+function configHtml() {
+  const items = [
+    cfg('cpu', `${info.cpu} visible cores`),
+    cfg('workers', info.concurrency),
+  ];
+  if (info.database === 'none') {
+    items.push(cfg('db pool', 'n/a'), cfg('database', 'none'));
+  } else {
+    items.push(cfg('db pool', poolText()), cfg('database', dbText()));
+  }
+  items.push(cfg('limits', `${info.cpu_limit} cpu · ${info.memory_limit} mem`));
+  return items.join('');
+}
+
+function cfg(k, v) {
+  return `<div class="cfg-item"><span class="k">${k}</span><span class="v">${escapeHtml(v)}</span></div>`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function poolText() {
+  if (!info.pool_total) return 'n/a';
+  if (info.pool_per_worker === info.pool_total) {
+    return `${info.pool_per_worker} / process · ${info.pool_total} total`;
+  }
+  return `${info.pool_per_worker} / worker · ${info.pool_total} total`;
+}
+
+function dbText() {
+  if (String(info.database).startsWith('sqlite')) return `${info.database} · single writer`;
+  if (info.max_connections > 0) return `${info.database} · ${info.max_connections} max conns`;
+  return info.database;
+}
+
 async function main() {
   if (ENGINE !== 'none') {
     let ok = false;
@@ -266,11 +375,14 @@ async function main() {
     console.log(`seeded ${ROWS} rows (engine=${ENGINE})`);
   }
 
+  info = await gatherInfo();
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
       if (url.pathname === '/hello') return await handleHello(url, res);
       if (url.pathname === '/') return sendHtml(res, 200, homePage());
+      if (url.pathname === '/info') return sendJson(res, 200, info);
       if (url.pathname === '/db') return await handleDb(url, res);
       if (url.pathname === '/write' && req.method === 'POST') return await handleWrite(res);
       if (url.pathname === '/health') return sendText(res, 200, 'ok\n');

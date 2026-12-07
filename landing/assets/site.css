@@ -107,6 +107,25 @@ h1 em{color:var(--accent);font-weight:400}
   text-transform:uppercase;
 }
 .features p{margin:0;color:var(--muted);font-size:13px;line-height:1.65}
+.baseline{
+  margin-top:44px;
+  padding:20px 22px;
+  border:1px solid var(--line);
+  border-left:3px solid var(--accent);
+  background:var(--panel);
+}
+.baseline .k{
+  display:block;
+  margin-bottom:6px;
+  color:var(--faint);
+  font-size:12px;
+  letter-spacing:.12em;
+  text-transform:uppercase;
+}
+.baseline p{margin:0;color:var(--muted);font-size:13px;line-height:1.65}
+.baseline b{color:var(--ink);font-weight:600}
+/* .doc section resets padding; keep the callout's inset. */
+.doc section.baseline{padding:20px 22px}
 .quick{margin-top:44px}
 .quick-head{
   display:flex;
@@ -168,7 +187,7 @@ p code,li code,td code{background:var(--panel2);padding:1px 5px;border-radius:3p
 .doc{width:min(880px,100%);margin:0 auto;padding-bottom:16px}
 .doc-intro{padding:54px 0 34px}
 .doc-intro h1{font-size:clamp(40px,6vw,64px);margin-bottom:18px}
-.doc-intro p{max-width:66ch;margin:0;color:var(--muted);font-size:15px;line-height:1.8}
+.doc-intro p{margin:0;color:var(--muted);font-size:15px;line-height:1.8}
 .doc-nav{
   display:flex;
   flex-wrap:wrap;

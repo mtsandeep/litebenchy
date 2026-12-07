@@ -64,7 +64,22 @@ var (
 	writeDDL       string
 	insertWrite    string
 	writeReturning bool
+	dbPool         int
+	info           runtimeInfo
 )
+
+type runtimeInfo struct {
+	Runtime        string `json:"runtime"`
+	CPU            int    `json:"cpu"`
+	Workers        int    `json:"workers"`
+	Concurrency    string `json:"concurrency"`
+	PoolPerWorker  int    `json:"pool_per_worker"`
+	PoolTotal      int    `json:"pool_total"`
+	Database       string `json:"database"`
+	MaxConnections int    `json:"max_connections"`
+	CPULimit       string `json:"cpu_limit"`
+	MemoryLimit    string `json:"memory_limit"`
+}
 
 func main() {
 	runtimeName = "go " + strings.TrimPrefix(runtime.Version(), "go")
@@ -82,11 +97,13 @@ func main() {
 		}
 		log.Printf("seeded %d rows (engine=%s)", rows, forcedEngine)
 	}
+	info = gatherInfo()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hello", handleHello)
 	mux.HandleFunc("/db", handleDB)
 	mux.HandleFunc("/write", handleWrite)
+	mux.HandleFunc("/info", handleInfo)
 	mux.HandleFunc("/", handleHome)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -176,8 +193,150 @@ func homePage() string {
 	page = strings.ReplaceAll(page, "{{ICONS}}", icons)
 	page = strings.ReplaceAll(page, "{{FACTS}}", facts)
 	page = strings.ReplaceAll(page, "{{ROWS}}", rows)
+	page = strings.ReplaceAll(page, "{{CONFIG}}", configHTML())
 	page = strings.ReplaceAll(page, "{{COUNT}}", count)
 	return page
+}
+
+func handleInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, info)
+}
+
+func gatherInfo() runtimeInfo {
+	i := runtimeInfo{
+		Runtime:     runtimeName,
+		CPU:         runtime.NumCPU(),
+		Workers:     runtime.GOMAXPROCS(0),
+		CPULimit:    cgroupCPULimit(),
+		MemoryLimit: cgroupMemoryLimit(),
+	}
+	i.Concurrency = fmt.Sprintf("GOMAXPROCS %d", i.Workers)
+	if forcedEngine == "none" {
+		i.Database = "none"
+		return i
+	}
+	i.PoolPerWorker = dbPool
+	i.PoolTotal = dbPool
+	i.Database, i.MaxConnections = dbIdentity()
+	return i
+}
+
+func dbIdentity() (string, int) {
+	switch forcedEngine {
+	case "sqlite":
+		var v string
+		if err := db.QueryRow("SELECT sqlite_version()").Scan(&v); err == nil {
+			return "sqlite " + v, 0
+		}
+		return "sqlite", 0
+	case "postgres":
+		var v string
+		_ = db.QueryRow("SHOW server_version").Scan(&v)
+		var mc int
+		_ = db.QueryRow("SHOW max_connections").Scan(&mc)
+		return "postgres " + firstField(v), mc
+	case "mysql":
+		var v string
+		_ = db.QueryRow("SELECT VERSION()").Scan(&v)
+		var name string
+		var mc int
+		_ = db.QueryRow("SHOW VARIABLES LIKE 'max_connections'").Scan(&name, &mc)
+		return "mysql " + firstField(v), mc
+	}
+	return "none", 0
+}
+
+func firstField(s string) string {
+	if i := strings.IndexAny(s, " -"); i > 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func configHTML() string {
+	items := []string{
+		configItem("cpu", fmt.Sprintf("%d visible cores", info.CPU)),
+		configItem("workers", info.Concurrency),
+	}
+	if info.Database == "none" {
+		items = append(items, configItem("db pool", "n/a"), configItem("database", "none"))
+	} else {
+		items = append(items, configItem("db pool", poolText(info)), configItem("database", dbText(info)))
+	}
+	items = append(items, configItem("limits", info.CPULimit+" cpu · "+info.MemoryLimit+" mem"))
+	return strings.Join(items, "")
+}
+
+func configItem(k, v string) string {
+	return `<div class="cfg-item"><span class="k">` + k + `</span><span class="v">` + html.EscapeString(v) + `</span></div>`
+}
+
+func poolText(i runtimeInfo) string {
+	if i.PoolTotal == 0 {
+		return "n/a"
+	}
+	if i.PoolPerWorker == i.PoolTotal {
+		return fmt.Sprintf("%d / process · %d total", i.PoolPerWorker, i.PoolTotal)
+	}
+	return fmt.Sprintf("%d / worker · %d total", i.PoolPerWorker, i.PoolTotal)
+}
+
+func dbText(i runtimeInfo) string {
+	if strings.HasPrefix(i.Database, "sqlite") {
+		return i.Database + " · single writer"
+	}
+	if i.MaxConnections > 0 {
+		return fmt.Sprintf("%s · %d max conns", i.Database, i.MaxConnections)
+	}
+	return i.Database
+}
+
+func readTrim(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func cgroupCPULimit() string {
+	if v := readTrim("/sys/fs/cgroup/cpu.max"); v != "" {
+		f := strings.Fields(v)
+		if len(f) == 2 {
+			if f[0] == "max" {
+				return "unlimited"
+			}
+			q, e1 := strconv.ParseFloat(f[0], 64)
+			p, e2 := strconv.ParseFloat(f[1], 64)
+			if e1 == nil && e2 == nil && q > 0 && p > 0 {
+				return fmt.Sprintf("%.2g cores", q/p)
+			}
+		}
+	}
+	if q := readTrim("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"); q != "" && q != "-1" {
+		qv, e1 := strconv.ParseFloat(q, 64)
+		pv, e2 := strconv.ParseFloat(readTrim("/sys/fs/cgroup/cpu/cpu.cfs_period_us"), 64)
+		if e1 == nil && e2 == nil && qv > 0 && pv > 0 {
+			return fmt.Sprintf("%.2g cores", qv/pv)
+		}
+	}
+	return "unlimited"
+}
+
+func cgroupMemoryLimit() string {
+	for _, path := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		v := readTrim(path)
+		if v == "" {
+			continue
+		}
+		if v == "max" {
+			return "unlimited"
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 && n < 1<<60 {
+			return fmt.Sprintf("%d MB", n/(1024*1024))
+		}
+	}
+	return "unlimited"
 }
 
 func iconSpan(slug, label string) string {
@@ -294,12 +453,13 @@ func initDBWithRetry() error {
 }
 
 func initDB() error {
-	pool := 10
+	pool := 20
 	if s := os.Getenv("DB_POOL"); s != "" {
 		if v, err := strconv.Atoi(s); err == nil && v > 0 {
 			pool = v
 		}
 	}
+	dbPool = pool
 
 	var err error
 	switch forcedEngine {
