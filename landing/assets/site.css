@@ -127,10 +127,12 @@ h1 em{color:var(--accent);font-weight:400}
 .tab-labels{display:flex;flex-wrap:wrap;gap:18px;border-bottom:1px solid var(--line);margin-bottom:12px}
 .tab-labels label{padding:0 0 8px;color:var(--faint);font-size:12px;letter-spacing:.04em;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tab-labels label:hover{color:var(--muted)}
+#qs-tui:checked ~ .tab-labels label[for="qs-tui"],
 #qs-unix:checked ~ .tab-labels label[for="qs-unix"],
 #qs-windows:checked ~ .tab-labels label[for="qs-windows"],
 #qs-source:checked ~ .tab-labels label[for="qs-source"]{color:var(--ink);border-bottom-color:var(--accent)}
 .tab-panels > div{display:none}
+#qs-tui:checked ~ .tab-panels .tab-tui,
 #qs-unix:checked ~ .tab-panels .tab-unix,
 #qs-windows:checked ~ .tab-panels .tab-windows,
 #qs-source:checked ~ .tab-panels .tab-source{display:block}

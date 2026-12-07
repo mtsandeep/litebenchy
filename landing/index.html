@@ -22,8 +22,9 @@
     <span class="kicker">single-binary load tests</span>
     <h1>Find the <em>real</em> request ceiling.</h1>
     <p class="lede">
-      Point litebenchy at a deployed URL. It sweeps concurrency, measures throughput and latency,
-      and writes one self-contained report — with your proxy, TLS and CDN in the path, not bypassed.
+      Point litebenchy at a deployed URL — or an installed LiteBin server — and it sweeps concurrency,
+      measures throughput and latency, and writes one self-contained report, with your proxy, TLS
+      and CDN in the path, not bypassed.
     </p>
     <div class="actions">
       <a class="btn" href="https://github.com/mtsandeep/litebenchy/releases">Download ↓</a>
@@ -43,29 +44,40 @@
     </div>
     <div>
       <span class="k">Read + write</span>
-      <p>Measure point reads and durable inserts as separate cells, not one blended number.</p>
+      <p>One deployment per stack × database by default, with separate read and write reports — or isolated cells if you prefer.</p>
     </div>
   </section>
 
   <section class="quick">
     <div class="quick-head">
       <span class="k">Quick start</span>
-      <span class="muted">prebuilt or source</span>
+      <span class="muted">interactive by default</span>
     </div>
     <div class="tabs">
-      <input type="radio" name="quickstart" id="qs-unix" checked>
+      <input type="radio" name="quickstart" id="qs-tui" checked>
+      <input type="radio" name="quickstart" id="qs-unix">
       <input type="radio" name="quickstart" id="qs-windows">
       <input type="radio" name="quickstart" id="qs-source">
 
       <div class="tab-labels" aria-label="Quick start options">
+        <label for="qs-tui">Interactive (TUI)</label>
         <label for="qs-unix">Linux / macOS</label>
         <label for="qs-windows">Windows</label>
         <label for="qs-source">Build from source</label>
       </div>
 
       <div class="tab-panels">
-        <div class="tab-unix">
+        <div class="tab-tui">
           <pre><code># download a release, then:
+./litebenchy
+
+# ▸ Benchmark a URL        an app already deployed and reachable
+#   Benchmark on LiteBin   pair a token, run the fixture suite
+#   New VPS fast lane      install LiteBin and benchmark</code></pre>
+        </div>
+
+        <div class="tab-unix">
+          <pre><code># scripted / CI:
 ./litebenchy \
   --url https://app.example.com/hello \
   --cell app:none \
@@ -74,7 +86,7 @@
         </div>
 
         <div class="tab-windows">
-          <pre><code># download a release, then:
+          <pre><code># scripted / CI:
 .\litebenchy.exe `
   --url https://app.example.com/hello `
   --cell app:none `
@@ -84,15 +96,11 @@
 
         <div class="tab-source">
           <pre><code>go build -o litebenchy ./cmd/litebenchy
-./litebenchy \
-  --url https://app.example.com/hello \
-  --cell app:none \
-  --vus 10,25,50,100 \
-  --duration 10s --reps 3</code></pre>
+./litebenchy</code></pre>
         </div>
       </div>
     </div>
-    <p class="tab-note">Download releases from <a href="https://github.com/mtsandeep/litebenchy/releases">GitHub</a>. k6 is auto-detected next to the binary or on PATH; add <code>--k6</code> if needed.</p>
+    <p class="tab-note">No flags starts the wizard; pass <code>--url</code> for scripts and CI. Download releases from <a href="https://github.com/mtsandeep/litebenchy/releases">GitHub</a>. k6 is auto-detected next to the binary or on PATH; add <code>--k6</code> if needed.</p>
   </section>
 
   <footer class="foot">

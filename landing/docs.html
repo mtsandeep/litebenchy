@@ -48,25 +48,36 @@
       <a href="https://github.com/grafana/k6/releases">the official k6 download link</a>.
     </p>
     <div class="tabs">
-      <input type="radio" name="quickstart" id="qs-unix" checked>
+      <input type="radio" name="quickstart" id="qs-tui" checked>
+      <input type="radio" name="quickstart" id="qs-unix">
       <input type="radio" name="quickstart" id="qs-windows">
       <input type="radio" name="quickstart" id="qs-source">
 
       <div class="tab-labels" aria-label="Quick start options">
+        <label for="qs-tui">Interactive (TUI)</label>
         <label for="qs-unix">Linux / macOS</label>
         <label for="qs-windows">Windows</label>
         <label for="qs-source">Build from source</label>
       </div>
 
       <div class="tab-panels">
-        <div class="tab-unix">
+        <div class="tab-tui">
           <pre><code># download a release, then:
+./litebenchy
+
+# ▸ Benchmark a URL        an app already deployed and reachable
+#   Benchmark on LiteBin   pair a token, run the fixture suite
+#   New VPS fast lane      install LiteBin and benchmark</code></pre>
+        </div>
+
+        <div class="tab-unix">
+          <pre><code># scripted / CI:
 ./litebenchy --url https://app.example.com/hello \
   --cell app:none --vus 10,25,50,100 --duration 10s --reps 3</code></pre>
         </div>
 
         <div class="tab-windows">
-          <pre><code># download a release, then:
+          <pre><code># scripted / CI:
 .\litebenchy.exe `
   --url https://app.example.com/hello `
   --cell app:none --vus 10,25,50,100 --duration 10s --reps 3</code></pre>
@@ -74,12 +85,17 @@
 
         <div class="tab-source">
           <pre><code>go build -o litebenchy ./cmd/litebenchy
-./litebenchy --url https://app.example.com/hello \
-  --cell app:none --vus 10,25,50,100 --duration 10s --reps 3</code></pre>
+./litebenchy</code></pre>
         </div>
       </div>
     </div>
-    <p class="tab-note">Interactive TUI: <code>./litebenchy</code> (Windows: <code>.\litebenchy.exe</code>). Add <code>--k6</code> if auto-detection cannot find it.</p>
+    <p class="tab-note">No flags starts the wizard; pass <code>--url</code> (or <code>--yes</code>) for scripts and CI. Add <code>--k6</code> if auto-detection cannot find it.</p>
+    <p>
+      The wizard covers three paths: <b>Benchmark a URL</b> (an app that is already deployed),
+      <b>Benchmark on LiteBin</b> (pair or paste a token and run the fixture suite), and
+      <b>New VPS fast lane</b> (install LiteBin and benchmark). URL targets and LiteBin tokens
+      can be saved for next time.
+    </p>
     <p>
       The target URL is hit <b>as deployed</b>. Any reverse proxy, TLS terminator, or CDN in
       front of it is part of the measurement.
@@ -94,6 +110,7 @@
       <li><code>setup()</code> performs an optional pre-auth request once; every VU reuses the resulting session.</li>
       <li>Captures the first successful response per step, capped by <code>--sample-limit</code>.</li>
       <li>Parses k6's summary and writes <code>results/litebenchy-&lt;cell&gt;-&lt;timestamp&gt;.html</code>.</li>
+      <li>Suite cells run pre-cleanup → deploy → health → warm → measure → report → delete, one cell at a time.</li>
     </ul>
     <div class="note">
       The report is self-contained: inline CSS, inline chart rendering, no CDN, no external
@@ -176,6 +193,9 @@
       <li><b>At-SLA capacity</b> — the highest step whose p95 is within the target and whose failure rate is under 5%.</li>
       <li><b>Break point</b> — the first VU step that leaves the SLA or starts failing.</li>
       <li><b>Per-rep best</b> — each repetition's best step; the winning rep is highlighted.</li>
+      <li><b>Combined summary</b> — multi-cell and multi-target runs also write <code>litebenchy-summary-*.html</code>; press <code>c</code> in the TUI to open it.</li>
+      <li><b>Dips and fallback</b> — a transient lower-VU dip is marked <code>*</code>. If no step meets the SLA, the page shows the peak observed step and its p95 instead of zero.</li>
+      <li><b>Elapsed</b> — total plan time and per-cell warm-up plus measured run time.</li>
       <li><b>Charts</b> — RPS and p95 against VUs, one line per rep, with the SLA drawn as a dashed line.</li>
       <li><b>Samples</b> — the document icon on a step opens the captured response body.</li>
       <li><b>Concurrent users</b> — <code>RPS × (real think time + service time)</code> at the at-SLA point.</li>
@@ -206,8 +226,10 @@
 
     <h3>Table B — database floor</h3>
     <p>
-      The lightest stack paired with SQLite, MySQL, and Postgres. Reads and writes are separate
-      cells: <code>GET /db?id={id}</code> and <code>POST /write</code>.
+      The lightest stack paired with SQLite, MySQL, and Postgres. By default one deployment per
+      stack × database runs read then write against the same container, with a separate report for
+      each: <code>GET /db?id={id}</code> and <code>POST /write</code>. Isolated read/write cells are
+      available on the layout screen.
     </p>
     <ul>
       <li>SQLite — WAL, <code>synchronous=FULL</code></li>
