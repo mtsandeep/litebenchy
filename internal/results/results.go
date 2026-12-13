@@ -7,9 +7,11 @@ import (
 	"time"
 )
 
-// Sample is one k6 step (a fixed VU count for cfg.Duration).
+// Sample is one k6 step (a fixed VU count or an arrival-rate snapshot).
 type Sample struct {
-	VUs     int             `json:"vus"`
+	VUs     int             `json:"vus,omitempty"`
+	Rate    float64         `json:"rate,omitempty"`
+	Attempt int             `json:"attempt,omitempty"`
 	Reqs    int             `json:"reqs"`
 	RPS     float64         `json:"rps"`
 	MedMs   float64         `json:"med_ms"`
@@ -17,7 +19,52 @@ type Sample struct {
 	P99Ms   float64         `json:"p99_ms"`
 	MaxMs   float64         `json:"max_ms"`
 	FailPct float64         `json:"fail_pct"`
+	Dropped int             `json:"dropped,omitempty"`
+	Pass    bool            `json:"pass,omitempty"`
 	Resp    *SampleResponse `json:"resp,omitempty"`
+}
+
+// Mix is the reference request mix used by the quick score.
+type Mix struct {
+	Light   float64 `json:"light"`
+	DBRead  float64 `json:"db_read"`
+	DBWrite float64 `json:"db_write"`
+	Heavy   float64 `json:"heavy"`
+}
+
+// Gate is one fixed-load snapshot used to qualify the quick score.
+type Gate struct {
+	Name        string  `json:"name"`
+	RPS         float64 `json:"rps"`
+	AchievedRPS float64 `json:"achieved_rps,omitempty"`
+	P95Ms       float64 `json:"p95_ms"`
+	FailPct     float64 `json:"fail_pct"`
+	Dropped     int     `json:"dropped,omitempty"`
+	Pass        bool    `json:"pass"`
+}
+
+// Score is the single Litebenchy number. Value is the estimated number of
+// concurrent standard users at the SLA, derived from the measured heavy RPS.
+type Score struct {
+	Value        int     `json:"value"`
+	HeavyRPS     float64 `json:"heavy_rps"`
+	HeavyVUs     int     `json:"heavy_vus"`
+	HeavyStopped string  `json:"heavy_stopped,omitempty"` // break, budget, max
+	ThinkSec     float64 `json:"think_sec"`
+	Mix          Mix     `json:"mix"`
+	Gates        []Gate  `json:"gates"`
+	Qualified    bool    `json:"qualified"`
+}
+
+// AutoInfo records how an auto-VU sweep chose its steps.
+type AutoInfo struct {
+	Start         int    `json:"start"`
+	Step          int    `json:"step"`
+	Max           int    `json:"max"`
+	Confirm       int    `json:"confirm"`
+	BudgetSec     int    `json:"budget_sec,omitempty"`
+	LastPassVUs   int    `json:"last_pass_vus"`
+	StoppedReason string `json:"stopped_reason,omitempty"` // break, budget, max, error
 }
 
 // SampleResponse is a captured successful response body (truncated) for a run.
@@ -63,6 +110,10 @@ type Report struct {
 	VUs          []int        `json:"vus"`
 	Duration     string       `json:"duration"`
 	Reps         int          `json:"reps"`
+	Mode         string       `json:"mode,omitempty"` // sweep, auto, snapshot
+	Rate         float64      `json:"rate,omitempty"` // snapshot arrival rate (req/s)
+	Auto         *AutoInfo    `json:"auto,omitempty"`
+	Score        *Score       `json:"score,omitempty"`
 	ElapsedSec   float64      `json:"elapsed_sec,omitempty"`
 	Runtime      *RuntimeInfo `json:"runtime,omitempty"`
 	Runs         []Run        `json:"runs"`

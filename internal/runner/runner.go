@@ -30,12 +30,27 @@ import { check, sleep } from 'k6';
 
 const HOSTS = JSON.parse(__ENV.HOSTS_JSON || '{}');
 
-export const options = {
-  vus: Number(__ENV.VUS || 5),
-  duration: __ENV.DUR || '10s',
+const RATE = Number(__ENV.RATE || 0);
+const OPTS = {
   insecureSkipTLSVerify: __ENV.INSECURE === '1',
   hosts: HOSTS,
 };
+if (RATE > 0) {
+  OPTS.scenarios = {
+    snapshot: {
+      executor: 'constant-arrival-rate',
+      rate: RATE,
+      timeUnit: '1s',
+      duration: __ENV.DUR || '10s',
+      preAllocatedVUs: Number(__ENV.PRE_VUS || 50),
+      maxVUs: Number(__ENV.MAX_VUS || 300),
+    },
+  };
+} else {
+  OPTS.vus = Number(__ENV.VUS || 5);
+  OPTS.duration = __ENV.DUR || '10s';
+}
+export const options = OPTS;
 
 const URL = __ENV.URL;
 const METHOD = (__ENV.METHOD || 'GET').toUpperCase();
@@ -105,11 +120,13 @@ type k6Summary struct {
 
 // Event is a progress update emitted during a sweep.
 type Event struct {
-	Phase  string // "start" or "done"
-	Rep    int
-	Reps   int
-	VUs    int
-	Sample *results.Sample
+	Phase   string // "start" or "done"
+	Rep     int
+	Reps    int
+	VUs     int
+	Rate    float64
+	Attempt int
+	Sample  *results.Sample
 }
 
 // Run executes the sweep without progress callbacks.
@@ -117,8 +134,19 @@ func Run(ctx context.Context, cfg config.Config) (results.Report, error) {
 	return RunWithProgress(ctx, cfg, nil)
 }
 
-// RunWithProgress executes cfg.Reps repetitions of the VU sweep and calls
-// onProgress (if non-nil) before and after each step.
+// runEnv carries the per-run k6 invocation details shared by every step.
+type runEnv struct {
+	k6Path    string
+	dir       string
+	script    string
+	authEnv   []string
+	hostsJSON string
+	ins       string
+}
+
+// RunWithProgress executes cfg.Reps repetitions of the VU sweep, an auto-VU
+// walk, or one arrival-rate snapshot, and calls onProgress before/after each
+// step.
 func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Event)) (results.Report, error) {
 	emit := func(e Event) {
 		if onProgress != nil {
@@ -165,6 +193,10 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 	if err := os.WriteFile(script, []byte(benchScript), 0o644); err != nil {
 		return results.Report{}, err
 	}
+	env := runEnv{
+		k6Path: k6Path, dir: dir, script: script,
+		authEnv: authEnv, hostsJSON: string(hostsJSON), ins: ins,
+	}
 
 	rep := results.Report{
 		GeneratedAt:  time.Now(),
@@ -186,62 +218,279 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 	}
 
 	runStart := time.Now()
-	for r := 1; r <= cfg.Reps; r++ {
-		run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: r, SLAms: cfg.SLAms}
-		for _, vus := range cfg.VUs {
-			emit(Event{Phase: "start", Rep: r, Reps: cfg.Reps, VUs: vus})
-			sumFile := filepath.Join(dir, fmt.Sprintf("s-r%d-v%d.json", r, vus))
-			var out bytes.Buffer
-			cmd := exec.CommandContext(ctx, k6Path, "run",
-				"-e", "URL="+cfg.TargetURL,
-				"-e", fmt.Sprintf("VUS=%d", vus),
-				"-e", "DUR="+cfg.Duration,
-				"-e", fmt.Sprintf("THINK=%v", cfg.Think),
-				"-e", fmt.Sprintf("SAMPLE_LIMIT=%d", cfg.SampleLimit*1024),
-				"-e", "INSECURE="+ins,
-				"-e", "HOSTS_JSON="+string(hostsJSON),
-				"-e", "METHOD="+strings.ToUpper(cfg.Method),
-				"-e", "BODY="+cfg.Body,
-				"--summary-trend-stats", "avg,min,med,max,p(90),p(95),p(99)",
-				"--summary-export="+sumFile,
-				script,
-			)
-			cmd.Env = append(os.Environ(), authEnv...)
-			cmd.Stdout = &out
-			cmd.Stderr = &out
-			if err := cmd.Run(); err != nil {
-				return rep, fmt.Errorf("k6 run (%d VUs): %w\n%s", vus, err, tail(out.String(), 1200))
-			}
-			b, err := os.ReadFile(sumFile)
-			if err != nil {
-				return rep, fmt.Errorf("read summary (%d VUs): %w", vus, err)
-			}
-			var s k6Summary
-			if err := json.Unmarshal(b, &s); err != nil {
-				return rep, fmt.Errorf("parse summary (%d VUs): %w", vus, err)
-			}
-			dur := s.Metrics["http_req_duration"]
-			reqs := s.Metrics["http_reqs"]
-			fail := s.Metrics["http_req_failed"]
-			sample := results.Sample{
-				VUs:     vus,
-				Reqs:    reqs.Count,
-				RPS:     round(reqs.Rate, 2),
-				MedMs:   round(dur.Med, 1),
-				P95Ms:   round(dur.P95, 1),
-				P99Ms:   round(dur.P99, 1),
-				MaxMs:   round(dur.Max, 1),
-				FailPct: round(fail.Value*100, 2),
-			}
-			sample.Resp = parseSampleLog(out.String())
-			run.Samples = append(run.Samples, sample)
-			emit(Event{Phase: "done", Rep: r, Reps: cfg.Reps, VUs: vus, Sample: &sample})
+	switch {
+	case cfg.AutoVUs:
+		rep.Mode = "auto"
+		rep.Reps = 1
+		rep.Auto = &results.AutoInfo{
+			Start: cfg.VUStart, Step: cfg.VUStep, Max: cfg.VUMax, Confirm: cfg.VUConfirm,
+			BudgetSec: cfg.AutoBudgetSec,
+		}
+		if err := runAuto(ctx, env, cfg, &rep, emit); err != nil {
+			return rep, err
+		}
+	case cfg.Rate > 0:
+		rep.Mode = "snapshot"
+		rep.Rate = cfg.Rate
+		rep.Reps = 1
+		rep.VUs = nil
+		run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: 1, SLAms: cfg.SLAms}
+		if err := runSnapshot(ctx, env, cfg, &run, emit); err != nil {
+			return rep, err
 		}
 		run.AtSLARPS, run.BreakVUs, run.Dips = derive(run.Samples, cfg.SLAms)
 		rep.Runs = append(rep.Runs, run)
+	default:
+		for r := 1; r <= cfg.Reps; r++ {
+			run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: r, SLAms: cfg.SLAms}
+			for _, vus := range cfg.VUs {
+				emit(Event{Phase: "start", Rep: r, Reps: cfg.Reps, VUs: vus})
+				s, err := runStep(ctx, env, cfg, vus, 0, r, 1)
+				if err != nil {
+					return rep, err
+				}
+				run.Samples = append(run.Samples, s)
+				emit(Event{Phase: "done", Rep: r, Reps: cfg.Reps, VUs: vus, Sample: &s})
+			}
+			run.AtSLARPS, run.BreakVUs, run.Dips = derive(run.Samples, cfg.SLAms)
+			rep.Runs = append(rep.Runs, run)
+		}
 	}
 	rep.ElapsedSec = round(time.Since(runStart).Seconds(), 1)
 	return rep, nil
+}
+
+// runAuto doubles VU steps until the SLA breaks, then binary-refines the gap
+// between the last pass and the first confirmed fail. The first failed step is
+// kept in Samples; derive() ignores it when the confirmation passes at the same
+// VU count.
+func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Report, emit func(Event)) error {
+	auto := rep.Auto
+	run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: 1, SLAms: cfg.SLAms}
+	start := auto.Start
+	if start < 1 {
+		start = 1
+	}
+	maxVUs := auto.Max
+	if maxVUs < start {
+		maxVUs = start
+	}
+	budget := time.Duration(auto.BudgetSec) * time.Second
+	if budget <= 0 {
+		budget = 10 * time.Minute
+	}
+	started := time.Now()
+	budgetLeft := func() bool { return time.Since(started) < budget }
+
+	// runAt runs one VU step and reruns a failure up to auto.Confirm times.
+	runAt := func(vus int) (bool, error) {
+		emit(Event{Phase: "start", Rep: 1, Reps: 1, VUs: vus, Attempt: 1})
+		s, err := runStep(ctx, env, cfg, vus, 0, 1, 1)
+		if err != nil {
+			return false, err
+		}
+		run.Samples = append(run.Samples, s)
+		emit(Event{Phase: "done", Rep: 1, Reps: 1, VUs: vus, Attempt: 1, Sample: &s})
+		if s.Pass {
+			return true, nil
+		}
+		for a := 2; a <= auto.Confirm+1; a++ {
+			emit(Event{Phase: "start", Rep: 1, Reps: 1, VUs: vus, Attempt: a})
+			c, err := runStep(ctx, env, cfg, vus, 0, 1, a)
+			if err != nil {
+				return false, err
+			}
+			run.Samples = append(run.Samples, c)
+			emit(Event{Phase: "done", Rep: 1, Reps: 1, VUs: vus, Attempt: a, Sample: &c})
+			if c.Pass {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
+	lo, hi := 0, 0
+	for vus := start; vus <= maxVUs; {
+		if ctx.Err() != nil {
+			auto.StoppedReason = "error"
+			return ctx.Err()
+		}
+		if !budgetLeft() {
+			auto.StoppedReason = "budget"
+			break
+		}
+		pass, err := runAt(vus)
+		if err != nil {
+			auto.StoppedReason = "error"
+			return err
+		}
+		if !pass {
+			hi = vus
+			break
+		}
+		lo = vus
+		if vus >= maxVUs {
+			break
+		}
+		next := vus * 2
+		if next > maxVUs {
+			next = maxVUs
+		}
+		if next <= vus {
+			break
+		}
+		vus = next
+	}
+
+	// Refine the gap between the last pass and the first confirmed fail.
+	if lo > 0 && hi > lo {
+		res := autoResolution(lo, auto.Step)
+		for hi-lo > res {
+			if ctx.Err() != nil {
+				auto.StoppedReason = "error"
+				return ctx.Err()
+			}
+			if !budgetLeft() {
+				auto.StoppedReason = "budget"
+				break
+			}
+			mid := lo + (hi-lo)/2
+			if mid <= lo || mid >= hi {
+				break
+			}
+			pass, err := runAt(mid)
+			if err != nil {
+				auto.StoppedReason = "error"
+				return err
+			}
+			if pass {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+	}
+
+	if auto.StoppedReason == "" {
+		if hi > 0 {
+			auto.StoppedReason = "break"
+		} else {
+			auto.StoppedReason = "max"
+		}
+	}
+	auto.LastPassVUs = lo
+	run.AtSLARPS, run.BreakVUs, run.Dips = derive(run.Samples, cfg.SLAms)
+	rep.Runs = append(rep.Runs, run)
+
+	rep.VUs = nil
+	seen := map[int]bool{}
+	for _, s := range run.Samples {
+		if s.VUs > 0 && !seen[s.VUs] {
+			seen[s.VUs] = true
+			rep.VUs = append(rep.VUs, s.VUs)
+		}
+	}
+	return nil
+}
+
+// autoResolution is the refinement stop size: at most maxStep VUs, and at most
+// 10% of the last passing VU count.
+func autoResolution(lo, maxStep int) int {
+	if lo < 1 {
+		return 1
+	}
+	res := lo / 10
+	if res < 1 {
+		res = 1
+	}
+	if maxStep > 0 && res > maxStep {
+		res = maxStep
+	}
+	return res
+}
+
+// runSnapshot runs one constant-arrival-rate snapshot.
+func runSnapshot(ctx context.Context, env runEnv, cfg config.Config, run *results.Run, emit func(Event)) error {
+	emit(Event{Phase: "start", Rep: 1, Reps: 1, Rate: cfg.Rate})
+	s, err := runStep(ctx, env, cfg, 0, cfg.Rate, 1, 1)
+	if err != nil {
+		return err
+	}
+	run.Samples = append(run.Samples, s)
+	emit(Event{Phase: "done", Rep: 1, Reps: 1, Rate: cfg.Rate, Sample: &s})
+	return nil
+}
+
+// runStep invokes k6 once and parses its summary export.
+func runStep(ctx context.Context, env runEnv, cfg config.Config, vus int, rate float64, rep, attempt int) (results.Sample, error) {
+	tag := fmt.Sprintf("r%d-v%d", rep, vus)
+	if rate > 0 {
+		tag = fmt.Sprintf("r%d-rate%g", rep, rate)
+	}
+	if attempt > 1 {
+		tag += fmt.Sprintf("-a%d", attempt)
+	}
+	sumFile := filepath.Join(env.dir, "s-"+tag+".json")
+	think := cfg.Think
+	if rate > 0 {
+		think = 0
+	}
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, env.k6Path, "run",
+		"-e", "URL="+cfg.TargetURL,
+		"-e", fmt.Sprintf("VUS=%d", vus),
+		"-e", "DUR="+cfg.Duration,
+		"-e", fmt.Sprintf("THINK=%v", think),
+		"-e", fmt.Sprintf("RATE=%g", rate),
+		"-e", fmt.Sprintf("PRE_VUS=%d", cfg.PreVUs),
+		"-e", fmt.Sprintf("MAX_VUS=%d", cfg.MaxVUs),
+		"-e", fmt.Sprintf("SAMPLE_LIMIT=%d", cfg.SampleLimit*1024),
+		"-e", "INSECURE="+env.ins,
+		"-e", "HOSTS_JSON="+env.hostsJSON,
+		"-e", "METHOD="+strings.ToUpper(cfg.Method),
+		"-e", "BODY="+cfg.Body,
+		"--summary-trend-stats", "avg,min,med,max,p(90),p(95),p(99)",
+		"--summary-export="+sumFile,
+		env.script,
+	)
+	cmd.Env = append(os.Environ(), env.authEnv...)
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return results.Sample{}, fmt.Errorf("k6 run (vus=%d rate=%g): %w\n%s", vus, rate, err, tail(out.String(), 1200))
+	}
+	b, err := os.ReadFile(sumFile)
+	if err != nil {
+		return results.Sample{}, fmt.Errorf("read summary (vus=%d rate=%g): %w", vus, rate, err)
+	}
+	var s k6Summary
+	if err := json.Unmarshal(b, &s); err != nil {
+		return results.Sample{}, fmt.Errorf("parse summary (vus=%d rate=%g): %w", vus, rate, err)
+	}
+	dur := s.Metrics["http_req_duration"]
+	reqs := s.Metrics["http_reqs"]
+	fail := s.Metrics["http_req_failed"]
+	dropped := s.Metrics["dropped_iterations"]
+	sample := results.Sample{
+		VUs:     vus,
+		Rate:    rate,
+		Attempt: attempt,
+		Reqs:    reqs.Count,
+		RPS:     round(reqs.Rate, 2),
+		MedMs:   round(dur.Med, 1),
+		P95Ms:   round(dur.P95, 1),
+		P99Ms:   round(dur.P99, 1),
+		MaxMs:   round(dur.Max, 1),
+		FailPct: round(fail.Value*100, 2),
+		Dropped: dropped.Count,
+	}
+	sample.Pass = passes(sample, cfg.SLAms)
+	sample.Resp = parseSampleLog(out.String())
+	return sample, nil
+}
+
+func passes(s results.Sample, slaMs int) bool {
+	return s.P95Ms <= float64(slaMs) && s.FailPct < 5 && s.Dropped == 0
 }
 
 // resolveK6 returns the k6 executable to use. An explicit path wins; otherwise

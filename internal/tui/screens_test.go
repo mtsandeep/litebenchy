@@ -328,6 +328,78 @@ func TestCustomSuiteBuildAndCounts(t *testing.T) {
 	}
 }
 
+func TestTableCDefaultsToHeavyProfile(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.suiteLabel = "Table C"
+	m.profile = suite.Profile{}
+	m.screen = scrProfile
+	m.setupScreen()
+	if m.cursor >= len(m.choices) {
+		t.Fatalf("cursor %d out of range", m.cursor)
+	}
+	if got := m.choices[m.cursor].Title; got != "Heavy" {
+		t.Fatalf("Table C default profile = %q, want Heavy", got)
+	}
+}
+
+func TestRunModeAndQuickPlan(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.screen = scrRunMode
+	m.setupScreen()
+	out := m.View()
+	for _, want := range []string{"Run litebenchy", "Advanced"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("run-mode screen missing %q:\n%s", want, out)
+		}
+	}
+
+	m.buildQuickPlan()
+	if m.plan.Mode != exec.ModeQuick {
+		t.Fatalf("quick plan mode = %q", m.plan.Mode)
+	}
+	if m.plan.Quick == nil {
+		t.Fatal("quick plan has no config")
+	}
+	if m.plan.Quick.Mix.Heavy != 0.10 || m.plan.Quick.ThinkSec != 5 {
+		t.Fatalf("quick plan = %+v", m.plan.Quick)
+	}
+	m.screen = scrReview
+	if out := m.View(); !strings.Contains(out, "Litebenchy score") {
+		t.Fatalf("quick review missing score model:\n%s", out)
+	}
+}
+
+func TestCustomHeavyOption(t *testing.T) {
+	m := baseModel()
+	m.path = "litebin"
+	m.initCustomSuite()
+
+	if m.customHeavy {
+		t.Fatal("heavy should be opt-in in the custom matrix")
+	}
+	m.customHeavy = true
+	deployments, runs := m.customCounts()
+	if deployments != 25 || runs != 40 {
+		t.Fatalf("heavy custom counts = %d deployments / %d runs, want 25/40", deployments, runs)
+	}
+
+	m.customStacks = map[string]bool{"go": true}
+	m.customDBs = map[string]bool{}
+	m.customModes = map[string]bool{}
+	m.customHello = false
+	m.customHeavy = true
+	m.customCombine = false
+	m.screen = scrCustomSuite
+
+	next, _ := m.buildCustomSuite()
+	got := next.(Model)
+	if len(got.cells) != 1 || got.cells[0].Label != "go:heavy" {
+		t.Fatalf("heavy-only custom cells = %+v", got.cells)
+	}
+}
+
 func TestSaveTargetAuthToggle(t *testing.T) {
 	m := baseModel()
 	m.path = "url"

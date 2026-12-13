@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,6 +98,23 @@ func TestFetchRuntimeInfo(t *testing.T) {
 	defer plain.Close()
 	if info := fetchRuntimeInfo(context.Background(), plain.URL, false); info != nil {
 		t.Fatalf("expected nil info, got %+v", info)
+	}
+}
+
+func TestQuickScore(t *testing.T) {
+	if got := quickScore(48, 5, 0.10); got != 2400 {
+		t.Fatalf("quickScore(48,5,0.1) = %d, want 2400", got)
+	}
+	if got := quickScore(0, 5, 0.10); got != 0 {
+		t.Fatalf("quickScore(0) = %d, want 0", got)
+	}
+	q := DefaultQuick()
+	sum := q.Mix.Light + q.Mix.DBRead + q.Mix.DBWrite + q.Mix.Heavy
+	if math.Abs(sum-1) > 1e-9 {
+		t.Fatalf("default mix sums to %v, want 1", sum)
+	}
+	if q.Auto.Start != 1 || q.Auto.Step != 25 || q.Auto.Confirm != 1 || q.Auto.BudgetSec != 600 || q.Auto.Max != 2000 {
+		t.Fatalf("default auto = %+v", q.Auto)
 	}
 }
 

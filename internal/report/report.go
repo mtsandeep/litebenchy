@@ -82,6 +82,7 @@ func Write(outDir string, rep results.Report) (string, error) {
 	t, err := template.New("report").Funcs(template.FuncMap{
 		"f2":   func(v float64) string { return fmt.Sprintf("%.2f", v) },
 		"f1":   func(v float64) string { return fmt.Sprintf("%.1f", v) },
+		"pct":  func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
 		"secs": secsDuration,
 	}).Parse(tmplText)
 	if err != nil {

@@ -221,7 +221,7 @@
     <p>
       The repository includes five identical, minimal fixtures used to measure a deployment's
       web-stack capacity. Each exposes the same routes and returns the same deterministic
-      <code>/hello</code> bundle.
+      <code>/hello</code> and <code>/heavy</code> bundles.
     </p>
     <p>
       All fixtures share the same contract and settings (see <b>Fixture settings</b>), so the
@@ -251,6 +251,35 @@
       <li>MySQL — tuned for a small box, durable commits</li>
       <li>Postgres — <code>synchronous_commit=on</code>, <code>fsync=on</code></li>
     </ul>
+
+    <h3>Table C — heavy workload</h3>
+    <p>
+      The same five stacks, no database, measured on <code>GET /heavy</code>. The fixture builds a
+      fixed 64 KiB buffer, runs <b>256</b> rounds of <code>sha256(acc ‖ buffer)</code>, and returns a
+      deterministic 16 KiB payload. It defaults to the <b>Heavy</b> profile
+      (<code>1,2,4,8,16,32,64</code> VUs) because the workload breaks at low VU counts on a small
+      box; the one-click run auto-scales instead.
+    </p>
+    <p>
+      The buffer, final digest, and payload are byte-identical across every stack; the
+      <code>sha256</code> field is a free correctness check. Use <code>?rounds=N</code>
+      (1–4096) to calibrate the cost without changing the fixtures. The custom matrix can
+      include <code>/hello</code> and/or <code>/heavy</code> per stack.
+    </p>
+
+    <h3>Litebenchy score</h3>
+    <p>
+      The one-click <b>Run litebenchy</b> flow deploys Go + SQLite once, doubles heavy VUs, confirms
+      a failing step, then binary-refines the gap until the break is tight (10-minute safety cap).
+      It then runs light and DB snapshots at the rates implied by a reference mix
+      (70% light / 10% DB read / 10% DB write / 10% heavy, 5s think).
+    </p>
+    <p>
+      The score is <code>heavy RPS × 5 / 0.10 = 50 × heavy RPS</code> — an estimate of concurrent
+      standard users, higher is better. The light/DB gates must pass; otherwise the score is marked
+      unqualified and the heavy result is an upper bound for that mix. If the heavy sweep hits the
+      10-minute cap or 2000 VU ceiling without a break, the score is a lower bound.
+    </p>
 
     <h3>Fixture settings</h3>
     <p>
@@ -290,6 +319,7 @@
       <tbody>
         <tr><td><code>GET /hello</code></td><td>Deterministic unit-of-work bundle: JSON, numbers, Σi², sha256, reverse.</td></tr>
         <tr><td><code>GET /hello?work=0</code></td><td>JSON only — the pure HTTP floor.</td></tr>
+        <tr><td><code>GET /heavy</code></td><td>CPU + payload heavy bundle: 256× <code>sha256</code> over 64 KiB, 16 KiB response.</td></tr>
         <tr><td><code>GET /db?id=N</code></td><td>One row from the configured database.</td></tr>
         <tr><td><code>POST /write</code></td><td>One durable insert; returns the new row id.</td></tr>
         <tr><td><code>GET /health</code></td><td>Readiness check.</td></tr>

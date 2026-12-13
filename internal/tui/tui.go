@@ -43,6 +43,7 @@ const (
 	scrFresh
 	scrPairing
 	scrWhat
+	scrRunMode
 	scrRemember
 	scrProjects
 	scrProjectPath
@@ -194,6 +195,7 @@ type Model struct {
 	customModes   map[string]bool
 	customCombine bool
 	customHello   bool
+	customHeavy   bool
 
 	events       chan tea.Msg
 	cancel       context.CancelFunc
@@ -249,7 +251,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		switch m.screen {
-		case scrWelcome, scrWhat, scrSuite, scrDBLayout, scrProfile, scrQueue, scrConnectMode, scrSavedTargets:
+		case scrWelcome, scrWhat, scrRunMode, scrSuite, scrDBLayout, scrProfile, scrQueue, scrConnectMode, scrSavedTargets:
 			switch key {
 			case "up", "k":
 				if m.cursor > 0 {
@@ -466,7 +468,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.maybeSaveToken = false
 			m.goTo(scrRemember)
 		} else {
-			m.goTo(scrWhat)
+			m.goTo(scrRunMode)
 		}
 		if wasAuth {
 			m.history = []screen{scrWelcome}
@@ -543,7 +545,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = ""
 		m.combinedPath = ""
 		m.totalElapsed = msg.elapsed
-		if len(msg.results) > 1 {
+		if len(msg.results) > 1 && m.plan.Mode != exec.ModeQuick {
 			entries := make([]report.CombinedEntry, 0, len(msg.results))
 			for _, r := range msg.results {
 				entries = append(entries, report.CombinedEntry{
@@ -623,12 +625,12 @@ func (m *Model) steps() ([]string, int) {
 			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrRemember: 0, scrProjects: 1, scrURL: 2, scrProjectPath: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
 		})
 	case "litebin":
-		return []string{"Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 0, scrRemember: 0, scrSuite: 1, scrDBLayout: 1, scrCustomSuite: 1, scrProfile: 2, scrCustomProfile: 2, scrReview: 3, scrRunning: 4, scrResults: 5,
+		return []string{"Connect", "Mode", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrConnect: 0, scrConnectMode: 0, scrToken: 0, scrPairing: 0, scrWhat: 1, scrRemember: 1, scrRunMode: 1, scrSuite: 2, scrDBLayout: 2, scrCustomSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
 		})
 	case "fresh":
-		return []string{"Install", "Connect", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
-			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrRemember: 2, scrSuite: 2, scrDBLayout: 2, scrCustomSuite: 2, scrProfile: 3, scrCustomProfile: 3, scrReview: 4, scrRunning: 5, scrResults: 6,
+		return []string{"Install", "Connect", "Mode", "Suite", "Profile", "Review", "Run", "Results"}, screenStep(m.screen, map[screen]int{
+			scrFresh: 0, scrConnect: 1, scrConnectMode: 1, scrToken: 1, scrPairing: 1, scrWhat: 2, scrRemember: 2, scrRunMode: 2, scrSuite: 3, scrDBLayout: 3, scrCustomSuite: 3, scrProfile: 4, scrCustomProfile: 4, scrReview: 5, scrRunning: 6, scrResults: 7,
 		})
 	default:
 		return []string{"Start"}, 0
@@ -644,7 +646,7 @@ func screenStep(s screen, steps map[screen]int) int {
 
 func (m Model) footerHints() string {
 	switch m.screen {
-	case scrWelcome, scrWhat, scrSuite, scrDBLayout, scrProfile, scrConnectMode:
+	case scrWelcome, scrWhat, scrRunMode, scrSuite, scrDBLayout, scrProfile, scrConnectMode:
 		return "↑↓ move   enter select   esc back   ctrl+c quit"
 	case scrRemember:
 		return "↑↓ move   enter select   esc skip   ctrl+c quit"
@@ -730,7 +732,7 @@ func (m *Model) loadSavedCredential(server string) {
 }
 
 func (m *Model) finishAuth() {
-	m.screen = scrWhat
+	m.screen = scrRunMode
 	m.history = []screen{scrWelcome}
 	m.err = ""
 	m.cursor = 0
@@ -824,6 +826,11 @@ func (m *Model) setupScreen() {
 			{Title: "Run the fixture suite", Desc: "Deploy the fixture images, run the cells, delete each one"},
 			{Title: "Benchmark existing projects", Desc: "Benchmark apps already deployed on this server"},
 		}
+	case scrRunMode:
+		m.choices = []choice{
+			{Title: "Run litebenchy", Desc: "One-click score"},
+			{Title: "Advanced", Desc: "Full control"},
+		}
 	case scrProjects:
 		m.buildProjectChoices()
 	case scrProjectPath:
@@ -841,6 +848,7 @@ func (m *Model) setupScreen() {
 			{Title: "Table B — DB reads + writes", Desc: "Go × SQLite / MySQL / Postgres, read and write", Tag: "6 cells"},
 			{Title: "All A + B", Desc: "Stacks plus database reads and writes", Tag: "11 cells"},
 			{Title: "All stacks × all DBs", Desc: "Every stack against every database, read + write", Tag: "35 cells"},
+			{Title: "Table C — heavy workload", Desc: "Every stack on heavy workload, no database", Tag: "5 cells"},
 			{Title: "Custom matrix", Desc: "Pick exactly which stacks, databases, and modes to run", Tag: "build your own"},
 		}
 	case scrDBLayout:
@@ -862,6 +870,14 @@ func (m *Model) setupScreen() {
 		m.choices = append(m.choices, choice{Title: "Custom", Desc: "Choose SLA, VUs, duration, reps, and sample cap"})
 		if m.profile.Name == "" {
 			m.cursor = 1
+			if m.suiteLabel == "Table C" {
+				for i, p := range profs {
+					if p.Name == "Heavy" {
+						m.cursor = i
+						break
+					}
+				}
+			}
 		}
 	case scrCustomProfile:
 		m.setForm([]string{"SLA p95 (ms)", "Think (s)", "VU steps", "Duration", "Reps", "Sample cap (KB)"},
@@ -1167,19 +1183,23 @@ func (m *Model) initCustomSuite() {
 		m.customModes[mode] = true
 	}
 	m.customHello = true
+	m.customHeavy = false
 	m.customCombine = true
 }
 
 func (m *Model) customItems() []customItem {
-	items := make([]customItem, 0, len(suite.Stacks)+len(suite.DBs)+len(suite.Modes)+2)
+	items := make([]customItem, 0, len(suite.Stacks)+len(suite.DBs)+len(suite.Modes)+3)
 	// Combined read+write is the default, so keep it first.
 	items = append(items,
 		customItem{group: "OPTIONS", key: "combine", label: "Combine read+write in one deployment"},
-		customItem{group: "OPTIONS", key: "hello", label: "Include no-database /hello cells"},
 	)
 	for _, s := range suite.Stacks {
 		items = append(items, customItem{group: "STACKS", key: s, label: s})
 	}
+	items = append(items,
+		customItem{group: "WORKLOAD", key: "standard", label: "standard (/hello)"},
+		customItem{group: "WORKLOAD", key: "heavy", label: "heavy (/heavy)"},
+	)
 	for _, d := range suite.DBs {
 		items = append(items, customItem{group: "DATABASES", key: d, label: d})
 	}
@@ -1197,11 +1217,13 @@ func (m *Model) customSelected(it customItem) bool {
 		return m.customDBs[it.key]
 	case "MODES":
 		return m.customModes[it.key]
-	case "OPTIONS":
-		if it.key == "combine" {
-			return m.customCombine
+	case "WORKLOAD":
+		if it.key == "heavy" {
+			return m.customHeavy
 		}
 		return m.customHello
+	case "OPTIONS":
+		return m.customCombine
 	}
 	return false
 }
@@ -1215,12 +1237,14 @@ func (m *Model) toggleCustomItem(it customItem) {
 		m.customDBs[it.key] = !m.customDBs[it.key]
 	case "MODES":
 		m.customModes[it.key] = !m.customModes[it.key]
-	case "OPTIONS":
-		if it.key == "combine" {
-			m.customCombine = !m.customCombine
+	case "WORKLOAD":
+		if it.key == "heavy" {
+			m.customHeavy = !m.customHeavy
 		} else {
 			m.customHello = !m.customHello
 		}
+	case "OPTIONS":
+		m.customCombine = !m.customCombine
 	}
 	m.err = ""
 }
@@ -1237,6 +1261,7 @@ func (m *Model) selectAllCustom() {
 		m.customModes[mode] = true
 	}
 	m.customHello = true
+	m.customHeavy = true
 	m.err = ""
 }
 
@@ -1272,11 +1297,14 @@ func (m Model) customCounts() (deployments, runs int) {
 	if modes == 0 {
 		dbDeploy = 0
 	}
-	hello := 0
+	noDB := 0
 	if m.customHello {
-		hello = stacks
+		noDB += stacks
 	}
-	return dbDeploy + hello, dbRuns + hello
+	if m.customHeavy {
+		noDB += stacks
+	}
+	return dbDeploy + noDB, dbRuns + noDB
 }
 
 func (m Model) buildCustomSuite() (tea.Model, tea.Cmd) {
@@ -1287,9 +1315,9 @@ func (m Model) buildCustomSuite() (tea.Model, tea.Cmd) {
 		m.err = "select at least one stack"
 		return m, nil
 	}
-	cells := suite.Custom(stacks, dbs, modes, m.customHello, m.customCombine)
+	cells := suite.Custom(stacks, dbs, modes, m.customHello, m.customHeavy, m.customCombine)
 	if len(cells) == 0 {
-		m.err = "select at least one database + mode, or include /hello cells"
+		m.err = "select at least one database + mode, or include /hello or /heavy cells"
 		return m, nil
 	}
 	m.cells = cells
@@ -1424,6 +1452,22 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 			m.goTo(scrProjects)
 			return m, tea.Batch(m.spin.Tick, loadProjectsCmd(m.server, m.token, m.cfg.Insecure))
 		}
+	case scrRunMode:
+		switch m.cursor {
+		case 0:
+			if !m.who.HasAdmin() {
+				m.err = "the quick run needs an admin-scope token to deploy and delete the fixture"
+				return m, nil
+			}
+			m.buildQuickPlan()
+			m.goTo(scrReview)
+		case 1:
+			if !m.who.HasAdmin() {
+				m.err = "the benchmark suite needs an admin-scope token to delete projects and volumes"
+				return m, nil
+			}
+			m.goTo(scrSuite)
+		}
 	case scrQueue:
 		switch m.cursor {
 		case 0:
@@ -1464,6 +1508,11 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 			m.suiteLabel = "All stacks × all DBs"
 			m.goTo(scrDBLayout)
 		case 4:
+			m.cells = suite.Heavy()
+			m.suiteLabel = "Table C"
+			m.profile = suite.Profile{}
+			m.goTo(scrProfile)
+		case 5:
 			m.initCustomSuite()
 			m.goTo(scrCustomSuite)
 		}
@@ -1670,6 +1719,27 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) buildQuickPlan() {
+	q := exec.DefaultQuick()
+	m.plan = exec.Plan{
+		Mode:  exec.ModeQuick,
+		Quick: &q,
+		Profile: suite.Profile{
+			Name:        "Auto",
+			SLAms:       q.SLAms,
+			Think:       0.2,
+			RealThink:   q.ThinkSec,
+			VUs:         []int{q.Auto.Start},
+			Duration:    q.Duration,
+			Reps:        1,
+			SampleLimit: q.SampleLimit,
+		},
+		Server: m.server, Token: m.token, Meta: m.meta,
+		OutDir: m.cfg.OutDir, K6Path: m.cfg.K6Path, Insecure: m.cfg.Insecure,
+		Cleanup: true,
+	}
+}
+
 func (m *Model) buildPlan() {
 	m.plan = exec.Plan{
 		Profile:  m.profile,
@@ -1692,7 +1762,7 @@ func (m *Model) buildPlan() {
 }
 
 func (m Model) startPlan() (tea.Model, tea.Cmd) {
-	if len(m.plan.Cells) == 0 && len(m.plan.Targets) == 0 {
+	if m.plan.Mode != exec.ModeQuick && len(m.plan.Cells) == 0 && len(m.plan.Targets) == 0 {
 		m.err = "nothing to run"
 		return m, nil
 	}

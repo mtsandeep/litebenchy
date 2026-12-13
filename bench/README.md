@@ -6,7 +6,7 @@ Source: <https://github.com/mtsandeep/litebenchy>
 
 Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 
-**Status:** all five stacks implemented (`go`, `rust`, `node`, `python`, `php`), each with `/hello`, `/db`, and `/write` for SQLite/Postgres/MySQL.
+**Status:** all five stacks implemented (`go`, `rust`, `node`, `python`, `php`), each with `/hello`, `/heavy`, `/db`, and `/write` for SQLite/Postgres/MySQL.
 
 ## Stacks
 
@@ -30,6 +30,7 @@ Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 | `GET /` | human-facing summary page (links to the endpoints; not used by tests) |
 | `GET /hello` | tiny unit-of-work bundle + JSON (no DB) |
 | `GET /hello?work=0` | JSON only (pure HTTP floor) |
+| `GET /heavy` | CPU + payload heavy bundle: 256× `sha256` over 64 KiB, 16 KiB response (no DB) |
 | `GET /db?id=N` | one row from `items` via `DB_ENGINE` |
 | `POST /write` | insert one small row into `writes` (durable), returns `{"ok":true,"id":N}` |
 | `GET /health` | readiness |
@@ -39,6 +40,8 @@ Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 The human-facing page is rendered from `home.html` and links to the Litebenchy docs at <https://litebenchy.e4dx.com>. Edit `home.html`, then run `.\scripts\sync-home.ps1` to copy it into every app before rebuilding.
 
 `/hello` computes the deterministic bundle (Σi², sha256, reverse, numbers) so every stack returns identical bytes.
+
+`/heavy` is the same contract on a heavier workload: it hashes a fixed 64 KiB buffer for 256 rounds and returns a 16 KiB payload. Every stack returns the same digest and payload, so the shared `sha256` field is a correctness check. Override the cost with `?rounds=N` (1–4096).
 
 ## Env
 
@@ -248,5 +251,6 @@ For a deployed target, use its public URL as-is. If it has a self-signed certifi
 1. ✅ Go fixture × SQLite/Postgres/MySQL
 2. ✅ Rust, Node, Python, PHP `/hello` (Table A)
 3. ✅ Table B on the lightest stack + custom `stack:db`
-4. ⬜ Manifest + combined report
-5. ⬜ Publish pinned images; add `fio` disk probe
+4. ✅ Table C `/heavy` CPU + payload workload
+5. ⬜ Manifest + combined report
+6. ⬜ Publish pinned images; add `fio` disk probe

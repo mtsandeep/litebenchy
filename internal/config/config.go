@@ -2,15 +2,34 @@ package config
 
 // Config is the fully-resolved run configuration (defaults + flags + TUI input).
 type Config struct {
-	TargetURL      string
-	Cell           string
-	SLAms          int
-	Think          float64
-	RealThink      float64
-	SampleLimit    int
-	VUs            []int
-	Duration       string
-	Reps           int
+	TargetURL   string
+	Cell        string
+	SLAms       int
+	Think       float64
+	RealThink   float64
+	SampleLimit int
+	VUs         []int
+	Duration    string
+	Reps        int
+
+	// AutoVUs doubles from VUStart (1, 2, 4…) until the SLA breaks, then
+	// binary-refines the gap down to min(VUStep, 10% of the last pass). VUMax
+	// is the safety ceiling; VUConfirm reruns a failing step that many times
+	// before the break is accepted (0 disables confirmation). AutoBudgetSec
+	// bounds the whole sweep.
+	AutoVUs       bool
+	VUStart       int
+	VUStep        int
+	VUMax         int
+	VUConfirm     int
+	AutoBudgetSec int
+
+	// Rate > 0 switches the run to a constant-arrival-rate snapshot at that
+	// many requests/sec instead of a fixed VU count.
+	Rate   float64
+	PreVUs int
+	MaxVUs int
+
 	OutDir         string
 	K6Path         string
 	NonInteractive bool
@@ -38,6 +57,13 @@ func Default() Config {
 		VUs:           []int{10, 25, 50, 100, 200},
 		Duration:      "10s",
 		Reps:          3,
+		VUStart:       1,
+		VUStep:        25,
+		VUMax:         2000,
+		VUConfirm:     1,
+		AutoBudgetSec: 600,
+		PreVUs:        50,
+		MaxVUs:        300,
 		OutDir:        "results",
 		K6Path:        "k6",
 		PreAuthMethod: "GET",

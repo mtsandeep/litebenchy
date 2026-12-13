@@ -72,6 +72,41 @@ func TestDeriveSustainedFailure(t *testing.T) {
 	}
 }
 
+func TestAutoResolution(t *testing.T) {
+	cases := []struct{ lo, maxStep, want int }{
+		{0, 25, 1},
+		{8, 25, 1},
+		{50, 25, 5},
+		{200, 25, 20},
+		{1000, 25, 25},
+		{400, 10, 10},
+	}
+	for _, c := range cases {
+		if got := autoResolution(c.lo, c.maxStep); got != c.want {
+			t.Fatalf("autoResolution(%d, %d) = %d, want %d", c.lo, c.maxStep, got, c.want)
+		}
+	}
+}
+
+func TestDeriveConfirmPassAtSameVU(t *testing.T) {
+	// 25 failed once, the confirmation at 25 passed, then 50 confirmed the break.
+	at, br, dips := derive([]results.Sample{
+		sample(10, 200, 0),
+		sample(25, 1200, 0),
+		sample(25, 300, 0),
+		sample(50, 1300, 0),
+	}, 1000)
+	if at != 25 {
+		t.Fatalf("at-SLA = %.2f, want 25", at)
+	}
+	if br != 50 {
+		t.Fatalf("break = %d, want 50", br)
+	}
+	if len(dips) != 0 {
+		t.Fatalf("dips = %v, want none", dips)
+	}
+}
+
 func TestDeriveFailureRateAndClean(t *testing.T) {
 	_, br, dips := derive([]results.Sample{
 		sample(10, 200, 0),

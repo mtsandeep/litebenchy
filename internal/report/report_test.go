@@ -76,6 +76,77 @@ func TestWriteIncludesTransientDip(t *testing.T) {
 	}
 }
 
+func TestWriteIncludesScore(t *testing.T) {
+	rep := results.Report{
+		GeneratedAt: time.Now(),
+		Cell:        "quick:heavy",
+		SLAms:       1000,
+		Reps:        1,
+		Runs: []results.Run{{
+			Rep: 1, AtSLARPS: 48, BreakVUs: 35,
+			Samples: []results.Sample{
+				{VUs: 10, RPS: 9, P95Ms: 100},
+				{VUs: 35, RPS: 48, P95Ms: 200},
+				{VUs: 60, RPS: 70, P95Ms: 1800},
+			},
+		}},
+		Score: &results.Score{
+			Value: 2400, HeavyRPS: 48, HeavyVUs: 35, ThinkSec: 5,
+			Mix: results.Mix{Light: 0.70, DBRead: 0.10, DBWrite: 0.10, Heavy: 0.10},
+			Gates: []results.Gate{
+				{Name: "light", RPS: 336, AchievedRPS: 331, P95Ms: 45, Pass: true},
+				{Name: "db-read", RPS: 48, AchievedRPS: 47, P95Ms: 80, Pass: true},
+				{Name: "db-write", RPS: 48, AchievedRPS: 46, P95Ms: 120, Pass: true},
+			},
+			Qualified: true,
+		},
+	}
+	path, err := Write(t.TempDir(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"Litebenchy score: 2400", "qualified", "light", "db-read", "db-write", "PASS", "336.0 rps"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("report missing %q", want)
+		}
+	}
+}
+
+func TestWriteSnapshotHidesCharts(t *testing.T) {
+	rep := results.Report{
+		GeneratedAt: time.Now(),
+		Cell:        "quick:light",
+		SLAms:       1000,
+		Mode:        "snapshot",
+		Rate:        336,
+		Reps:        1,
+		Runs: []results.Run{{
+			Rep: 1, AtSLARPS: 331,
+			Samples: []results.Sample{{Rate: 336, RPS: 331, P95Ms: 45, Pass: true}},
+		}},
+	}
+	path, err := Write(t.TempDir(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	if strings.Contains(out, "Requests / sec vs VUs") {
+		t.Fatal("snapshot report should not render VU charts")
+	}
+	if !strings.Contains(out, "snapshot") || !strings.Contains(out, "336.0 rps") {
+		t.Fatal("snapshot report should show its mode and rate")
+	}
+}
+
 func TestWriteCombinedAborted(t *testing.T) {
 	dir := t.TempDir()
 	done := results.Report{

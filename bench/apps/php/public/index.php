@@ -28,6 +28,18 @@ if ($path === '/hello') {
     return;
 }
 
+if ($path === '/heavy') {
+    $rounds = heavy_rounds((string) ($_GET['rounds'] ?? ''));
+    json_response(200, [
+        'ok' => true,
+        'runtime' => 'php ' . PHP_VERSION,
+        'mode' => 'heavy',
+        'work' => compute_heavy($rounds),
+        'ts' => (int) (microtime(true) * 1000),
+    ]);
+    return;
+}
+
 if ($path === '/db') {
     if (db_engine() === 'none') {
         http_response_code(503);

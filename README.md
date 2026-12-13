@@ -82,16 +82,16 @@ The wizard has three starting points:
 | Mode | What it does |
 |---|---|
 | **Benchmark a URL** | Use an app that is already deployed and reachable. Enter just the URL and a label (blank defaults to the URL host); method, body, and auth are under **Advanced request options**. Save a configured target by name from the run queue and load it next time. |
-| **Benchmark on LiteBin** | Use an already installed LiteBin and benchmark on it. Pair this machine or paste an admin token, then run the fixture suite (Table A, Table B, every stack × DB, a combined read+write matrix, or a custom stack/DB/mode selection) or benchmark existing projects. |
+| **Benchmark on LiteBin** | Use an already installed LiteBin and benchmark on it. Pair this machine or paste an admin token, then choose **Run litebenchy** (one-click score) or **Advanced** (Table A, Table B, Table C — heavy, every stack × DB, a combined read+write matrix, or a custom stack/DB/mode selection). |
 | **New VPS fast lane** | Install LiteBin and benchmark. Shows the non-interactive install command with `--create-admin`, then handles the pairing and suite flow. |
 
 After a successful pairing or token paste, choose **Save token for next time**. Tokens are stored in the per-user config directory (`litebenchy/credentials.json`, user-only permissions where supported), and the connect screen offers **Use saved token** plus **Forget saved token** on later runs.
 
 Saved URL targets live in `litebenchy/targets.json` in the same directory. They store the URL, label, method, body, headers, cookies, basic auth, pre-auth settings, and host overrides; the save screen has an **Include auth values** toggle.
 
-Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Database suites default to the **combined per database** layout: one container per stack × database, read then write against the same deployment. Pick **Separate read/write cells** on the layout screen when each workload should get a fresh container and volume. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, or a custom profile.
+Suite cells are deployed one at a time: deploy → wait for `/health` → warm the test path → measure → write the HTML report → delete the project and volumes. Database suites default to the **combined per database** layout: one container per stack × database, read then write against the same deployment. Pick **Separate read/write cells** on the layout screen when each workload should get a fresh container and volume. Cleanup needs an **admin-scope** token. Pick Smoke, Standard, Full, Heavy (the Table C default), or a custom profile.
 
-When a plan has multiple cells or URL targets, litebenchy also writes a **combined summary report** (`litebenchy-summary-*.html`) with each target's at-SLA RPS, break point, best-rep capacity, elapsed time, total plan time, and links to the per-cell reports. Press `c` on the results screen to open it.
+When a suite or URL plan has multiple cells or targets, litebenchy also writes a **combined summary report** (`litebenchy-summary-*.html`) with each target's at-SLA RPS, break point, best-rep capacity, elapsed time, total plan time, and links to the per-cell reports. Press `c` on the results screen to open it. The one-click **Run litebenchy** flow is the exception: it shows the score card and per-phase reports instead.
 
 Release binaries pin the fixture images to the release tag (`mtsandeep/litebenchy:go-vX.Y.Z`), so a cached older `:go` image cannot be reused silently. Development builds use the floating `:go` tags.
 
@@ -99,11 +99,13 @@ Suite deploys request **unlimited CPU and memory** (`0/0` in LiteBin), so node d
 
 These fixtures are a **baseline, not a leaderboard**: same app, work, and DB budget across stacks, with no CPU/memory caps. Real-world performance still depends on framework, queries, caching, payloads, proxy/TLS, and tuning.
 
+**Table C** adds a deliberately heavy `/heavy` workload (fixed SHA-256 CPU chain + 16 KiB payload, calibrated around ~50 ms of CPU per request on a 1 vCPU box) so you can measure how much *real work* a box absorbs. Table C defaults to the **Heavy** profile (`1,2,4,8,16,32,64` VUs) because the workload breaks at low VU counts on a small box; the one-click run auto-scales instead. The Heavy profile is sized for a 1 vCPU box — on a large box, use the one-click run or a custom profile with higher VUs. See [docs/BENCHMARK-SPEC.md](docs/BENCHMARK-SPEC.md#heavy-work-bundle-table-c).
+
 Keys: `↑/↓` move · `enter` select · `space` toggle projects · `d` remove the last queued target · `esc` back · `ctrl+c` quit (during a run: abort and clean up).
 
 During a run it streams each step's RPS / med / p95 / p99 / fail, a running "best so far", a live elapsed clock, and the plan progress. When done it lists each cell's at-SLA RPS, break point, elapsed time, and report path. Select a row with the arrow keys and press `Enter` or `o` to open the full HTML report in your browser.
 
-If you abort with `ctrl+c`, completed cells keep their reports, the combined summary is still written, and cells that never ran are listed as **cancelled** (no per-cell report is created).
+If you abort with `ctrl+c`, completed cells keep their reports, the combined summary is still written for suite/URL plans, and cells that never ran are listed as **cancelled** (no per-cell report is created).
 
 ### Non-interactive
 
@@ -161,6 +163,15 @@ report: results/litebenchy-go-mysql-YYYYMMDD-HHMMSS.html
 | `--vus` | `10,25,50,100,200` | Comma-separated VU steps. |
 | `--duration` | `10s` | Duration of each VU step. |
 | `--reps` | `3` | Repetitions of the whole sweep. |
+| `--auto` | `false` | Auto VUs: double, confirm a failure, then binary-refine until the SLA breaks. |
+| `--vu-start` | `1` | Auto mode: first VU step; VUs double from here. |
+| `--vu-step` | `25` | Auto mode: max refinement resolution (VUs). |
+| `--vu-max` | `2000` | Auto mode: hard VU ceiling (safety stop). |
+| `--vu-confirm` | `1` | Auto mode: reruns of a failing step before the break is accepted. |
+| `--auto-budget` | `600` | Auto mode: time budget in seconds (safety stop). |
+| `--rate` | `0` | Constant arrival rate in req/s (snapshot mode). `0` = fixed VUs. |
+| `--pre-vus` | `50` | Arrival-rate preallocated VUs. |
+| `--max-vus` | `300` | Arrival-rate max VUs. |
 | `--out` | `results` | Output directory for HTML reports. |
 | `--k6` | auto | Path to k6. If omitted: next to litebenchy, then `bin/`, then `PATH`. |
 | `--yes` | `false` | Run without the TUI (requires `--url`). |
@@ -233,6 +244,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 
 - **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`. If no step qualifies, the report shows the peak observed step and its p95, marked **over SLA**, instead of zero.
 - **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed. Shown as **none** when no step ever passed.
+- **Auto mode** - VUs double (`1,2,4,8…`) until a confirmed failure, then binary-refine the gap down to `min(--vu-step, 10% of the last pass)`. The break is the first confirmed failing step; the report shows the last pass and the break range.
 - **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
 - **Elapsed** — wall-clock time for the plan; each per-cell report shows its warm-up plus measured run time.
 - **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
@@ -240,9 +252,19 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 - **Concurrent users** — `≈ RPS × (real think time + service time)` at the at-SLA point.
 - **Method / caveats / reproduce** — what was run and how to repeat it.
 
+### Litebenchy score (one-click run)
+
+**Run litebenchy** deploys Go + SQLite once and produces a single number, higher is better:
+
+- **Heavy auto run** — doubles VUs (`1,2,4,8…`), reruns a failing step once to confirm, then binary-refines the gap; stops at the confirmed break or the 10-minute safety cap.
+- **Light and DB gates** — snapshots at the rates implied by a reference mix (70% light / 10% DB read / 10% DB write / 10% heavy, 5 s think). If a gate fails, the score is unqualified.
+- **Score** — estimated concurrent standard users: `heavy RPS × 5 / 0.10 = 50 × heavy RPS`. A box at 48 heavy req/s scores **2,400**.
+
+The score is an estimate under that mix and think time, not a universal user count. The heavy RPS, gate results, and qualified/unqualified verdict are shown next to it in the TUI and the heavy report. If the heavy sweep hits the 10-minute cap or 2000 VU ceiling without a break, the score is marked as a **lower bound**.
+
 ### What the numbers mean (and don't)
 
-- This is a **single-endpoint, closed-loop** test: each VU sends one request, waits, then sleeps `--think`. RPS is throughput under that pattern, **not a user count**.
+- The VU sweeps are **single-endpoint, closed-loop**: each VU sends one request, waits, then sleeps `--think`. The one-click light/DB gates are fixed arrival-rate snapshots. RPS is throughput under that pattern, **not a user count**.
 - The target URL is hit **as-is**; any reverse proxy/CDN/TLS in front is included (the runner doesn't add or assume one).
 - Reads are **warm-cache**; SQLite is in-process while MySQL/Postgres are networked containers.
 - Real pages fan out to many endpoints/assets and arrive in bursts, so treat At-SLA RPS as a **capacity ceiling**, not a promise of X users.

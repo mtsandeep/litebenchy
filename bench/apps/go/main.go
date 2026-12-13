@@ -37,6 +37,24 @@ type work struct {
 	Numbers    []int  `json:"numbers"`
 }
 
+type heavyResp struct {
+	OK      bool       `json:"ok"`
+	Runtime string     `json:"runtime"`
+	Mode    string     `json:"mode"`
+	Work    *heavyWork `json:"work"`
+	TS      int64      `json:"ts"`
+}
+
+// heavyWork is a deterministic CPU + payload bundle. Every stack hashes the
+// same 64 KiB buffer for the same number of rounds and returns the same bytes,
+// so results stay comparable and verifiable.
+type heavyWork struct {
+	Rounds  int    `json:"rounds"`
+	Bytes   int    `json:"bytes"`
+	SHA256  string `json:"sha256"`
+	Payload string `json:"payload"`
+}
+
 type item struct {
 	ID      int64  `json:"id"`
 	Name    string `json:"name"`
@@ -50,6 +68,11 @@ const (
 		payload VARCHAR(512) NOT NULL
 	)`
 	rows = 10000
+
+	heavyBytes   = 65536
+	heavyRounds  = 256
+	heavyPayload = 16384
+	heavyPattern = "litebenchy-heavy-"
 )
 
 //go:embed home.html
@@ -101,6 +124,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hello", handleHello)
+	mux.HandleFunc("/heavy", handleHeavy)
 	mux.HandleFunc("/db", handleDB)
 	mux.HandleFunc("/write", handleWrite)
 	mux.HandleFunc("/info", handleInfo)
@@ -137,6 +161,57 @@ func handleHello(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+func handleHeavy(w http.ResponseWriter, r *http.Request) {
+	rounds := heavyRoundCount(r.URL.Query().Get("rounds"))
+	writeJSON(w, heavyResp{
+		OK:      true,
+		Runtime: runtimeName,
+		Mode:    "heavy",
+		Work:    computeHeavy(rounds),
+		TS:      time.Now().UnixMilli(),
+	})
+}
+
+func heavyRoundCount(s string) int {
+	n := heavyRounds
+	if v, err := strconv.Atoi(s); err == nil {
+		n = v
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 4096 {
+		n = 4096
+	}
+	return n
+}
+
+// computeHeavy does rounds of sha256(acc || buffer) over a fixed 64 KiB buffer,
+// then returns a deterministic 16 KiB payload derived from the final digest.
+func computeHeavy(rounds int) *heavyWork {
+	buf := make([]byte, heavyBytes)
+	for i := range buf {
+		buf[i] = heavyPattern[i%len(heavyPattern)]
+	}
+	sum := sha256.Sum256(buf)
+	acc := sum[:]
+	for i := 0; i < rounds; i++ {
+		h := sha256.New()
+		h.Write(acc)
+		h.Write(buf)
+		acc = h.Sum(nil)
+	}
+	hexSum := hex.EncodeToString(acc)
+	unit := hexSum + ","
+	reps := (heavyPayload + len(unit) - 1) / len(unit)
+	return &heavyWork{
+		Rounds:  rounds,
+		Bytes:   heavyBytes,
+		SHA256:  hexSum[:16],
+		Payload: strings.Repeat(unit, reps)[:heavyPayload],
+	}
+}
+
 func handleDB(w http.ResponseWriter, r *http.Request) {
 	if db == nil {
 		http.Error(w, "no db configured", http.StatusServiceUnavailable)
@@ -170,8 +245,9 @@ func homePage() string {
 	icons := iconSpan("go", "Go")
 	facts := fact("runtime", html.EscapeString(runtimeName))
 	rows := rowGet("/hello", "5-op unit-of-work bundle") +
-		rowGet("/hello?work=0", "JSON only · pure HTTP floor")
-	count := "03"
+		rowGet("/hello?work=0", "JSON only · pure HTTP floor") +
+		rowGet("/heavy", "CPU + payload heavy workload")
+	count := "04"
 
 	if forcedEngine != "none" {
 		slug, label := dbIcon(forcedEngine)
@@ -182,7 +258,7 @@ func homePage() string {
 		facts += fact("seeded rows", "10,000")
 		rows += rowGet(fmt.Sprintf("/db?id=%d", randomItemID()), "read one row from items") +
 			rowPost("/write", "insert one durable row")
-		count = "05"
+		count = "06"
 	}
 
 	facts += `<div class="fact"><span class="k">status</span><span class="v ready">ready</span></div>` +

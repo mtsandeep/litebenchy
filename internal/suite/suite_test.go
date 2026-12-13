@@ -36,6 +36,60 @@ func TestSuiteCounts(t *testing.T) {
 	}
 }
 
+func TestHeavyProfile(t *testing.T) {
+	var heavy *Profile
+	for _, p := range Profiles() {
+		if p.Name == "Heavy" {
+			pp := p
+			heavy = &pp
+		}
+	}
+	if heavy == nil {
+		t.Fatal("missing Heavy profile")
+	}
+	if len(heavy.VUs) != 7 || heavy.VUs[0] != 1 || heavy.VUs[6] != 64 || heavy.Reps != 1 {
+		t.Fatalf("Heavy profile = %+v", *heavy)
+	}
+}
+
+func TestQuickCell(t *testing.T) {
+	c := QuickCell()
+	if c.Label != "quick" || c.Stack != "go" || c.DB != "sqlite" {
+		t.Fatalf("quick cell = %+v", c)
+	}
+	if c.ProjectID() != "bench-go-sqlite-quick" {
+		t.Fatalf("quick project id = %q", c.ProjectID())
+	}
+	compose := Compose(c)
+	if !strings.Contains(compose, "DB_ENGINE: sqlite") {
+		t.Fatalf("quick compose missing sqlite:\n%s", compose)
+	}
+}
+
+func TestHeavyCells(t *testing.T) {
+	heavy := Heavy()
+	if len(heavy) != len(Stacks) {
+		t.Fatalf("Heavy = %d cells, want %d", len(heavy), len(Stacks))
+	}
+	for _, c := range heavy {
+		if c.Mode != HeavyMode || c.DB != "none" || c.Path != "/heavy" || c.Method != "GET" {
+			t.Fatalf("heavy cell = %+v", c)
+		}
+		if !strings.HasSuffix(c.ProjectID(), "-heavy") {
+			t.Fatalf("heavy project id = %q", c.ProjectID())
+		}
+		if Compose(c) != "" {
+			t.Fatalf("heavy cell should not produce a compose: %q", Compose(c))
+		}
+		if !strings.Contains(c.Describe(), "heavy") {
+			t.Fatalf("heavy describe = %q", c.Describe())
+		}
+	}
+	if got := CountByKind(heavy)["heavy"]; got != len(Stacks) {
+		t.Fatalf("heavy count = %d, want %d", got, len(Stacks))
+	}
+}
+
 func TestCellIDsAndCompose(t *testing.T) {
 	cell := TableB()[0]
 	if cell.Label != "go:sqlite:read" {
@@ -83,11 +137,11 @@ func TestCellIDsAndCompose(t *testing.T) {
 }
 
 func TestCustomMatrix(t *testing.T) {
-	all := Custom(Stacks, DBs, Modes, true, false)
+	all := Custom(Stacks, DBs, Modes, true, false, false)
 	if len(all) != 35 {
 		t.Fatalf("custom separate = %d, want 35", len(all))
 	}
-	combined := Custom(Stacks, DBs, Modes, true, true)
+	combined := Custom(Stacks, DBs, Modes, true, false, true)
 	if len(combined) != 20 {
 		t.Fatalf("custom combined = %d, want 20", len(combined))
 	}
@@ -104,19 +158,25 @@ func TestCustomMatrix(t *testing.T) {
 		t.Fatalf("custom combined project = %q", sqliteCombined.ProjectID())
 	}
 
-	one := Custom([]string{"go"}, []string{"sqlite"}, []string{"read"}, false, false)
+	one := Custom([]string{"go"}, []string{"sqlite"}, []string{"read"}, false, false, false)
 	if len(one) != 1 || one[0].Label != "go:sqlite:read" || one[0].ProjectID() != "bench-go-sqlite-read" {
 		t.Fatalf("custom one = %+v", one)
 	}
-	oneCombined := Custom([]string{"go"}, []string{"sqlite"}, Modes, false, true)
+	oneCombined := Custom([]string{"go"}, []string{"sqlite"}, Modes, false, false, true)
 	if len(oneCombined) != 1 || len(oneCombined[0].Phases) != 2 {
 		t.Fatalf("custom one combined = %+v", oneCombined)
 	}
-	if len(Custom([]string{"go"}, nil, nil, true, false)) != 1 {
+	if len(Custom([]string{"go"}, nil, nil, true, false, false)) != 1 {
 		t.Fatal("hello-only custom matrix should produce one cell per stack")
 	}
-	if len(Custom([]string{"go"}, nil, nil, false, false)) != 0 {
+	if len(Custom([]string{"go"}, nil, nil, false, false, false)) != 0 {
 		t.Fatal("empty custom matrix should produce no cells")
+	}
+	if got := Custom([]string{"go"}, nil, nil, false, true, false); len(got) != 1 || got[0].Label != "go:heavy" {
+		t.Fatalf("heavy-only custom matrix = %+v", got)
+	}
+	if got := Custom([]string{"go"}, nil, nil, true, true, false); len(got) != 2 {
+		t.Fatalf("hello+heavy custom matrix = %d cells, want 2", len(got))
 	}
 }
 

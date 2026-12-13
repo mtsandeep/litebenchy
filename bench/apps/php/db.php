@@ -1,5 +1,10 @@
 <?php
 
+const HEAVY_BYTES = 65536;
+const HEAVY_ROUNDS = 256;
+const HEAVY_PAYLOAD = 16384;
+const HEAVY_PATTERN = 'litebenchy-heavy-';
+
 function db_engine(): string
 {
     return strtolower(getenv('DB_ENGINE') ?: 'none');
@@ -85,6 +90,45 @@ function compute_work(): array
         'sha256' => substr(hash('sha256', 'litebenchy'), 0, 16),
         'reversed' => strrev('hello, world'),
         'numbers' => array_map(static fn ($i) => ($i + 1) * 2, range(0, 9)),
+    ];
+}
+
+function heavy_rounds(string $raw): int
+{
+    $n = filter_var($raw, FILTER_VALIDATE_INT);
+    if ($n === false) {
+        return HEAVY_ROUNDS;
+    }
+    if ($n < 1) {
+        return 1;
+    }
+    return min(4096, $n);
+}
+
+// Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+// then a 16 KiB payload derived from the final digest. Must match every stack.
+function compute_heavy(int $rounds): array
+{
+    $buf = substr(
+        str_repeat(HEAVY_PATTERN, intdiv(HEAVY_BYTES, strlen(HEAVY_PATTERN)) + 1),
+        0,
+        HEAVY_BYTES
+    );
+    $acc = hash('sha256', $buf, true);
+    for ($i = 0; $i < $rounds; $i++) {
+        $acc = hash('sha256', $acc . $buf, true);
+    }
+    $hex = bin2hex($acc);
+    $unit = $hex . ',';
+    return [
+        'rounds' => $rounds,
+        'bytes' => HEAVY_BYTES,
+        'sha256' => substr($hex, 0, 16),
+        'payload' => substr(
+            str_repeat($unit, intdiv(HEAVY_PAYLOAD, strlen($unit)) + 1),
+            0,
+            HEAVY_PAYLOAD
+        ),
     ];
 }
 
@@ -306,8 +350,9 @@ function home_html(): string
     $icons = icon_span('php', 'PHP');
     $facts = fact('runtime', 'php ' . PHP_VERSION);
     $rows = row_get('/hello', '5-op unit-of-work bundle')
-        . row_get('/hello?work=0', 'JSON only · pure HTTP floor');
-    $count = '03';
+        . row_get('/hello?work=0', 'JSON only · pure HTTP floor')
+        . row_get('/heavy', 'CPU + payload heavy workload');
+    $count = '04';
 
     if ($db !== 'none') {
         [$slug, $label] = db_info($db);
@@ -318,7 +363,7 @@ function home_html(): string
         $facts .= fact('seeded rows', '10,000');
         $rows .= row_get('/db?id=' . random_int(1, 10000), 'read one row from items');
         $rows .= row_post('/write', 'insert one durable row');
-        $count = '05';
+        $count = '06';
     }
 
     $facts .= '<div class="fact"><span class="k">status</span><span class="v ready">ready</span></div>';

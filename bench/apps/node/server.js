@@ -9,6 +9,11 @@ const POOL = parseInt(process.env.DB_POOL || '20', 10);
 const ROWS = 10000;
 const PAYLOAD = 'abcdefghij'.repeat(20); // 200 chars
 
+const HEAVY_BYTES = 65536;
+const HEAVY_ROUNDS = 256;
+const HEAVY_PAYLOAD = 16384;
+const HEAVY_PATTERN = Buffer.from('litebenchy-heavy-');
+
 let db = null;
 let queryById = null;
 let insertSql = null;
@@ -56,8 +61,9 @@ function homePage() {
   let facts = fact('runtime', `node ${process.version}`);
   let rows =
     rowGet('/hello', '5-op unit-of-work bundle') +
-    rowGet('/hello?work=0', 'JSON only · pure HTTP floor');
-  let count = '03';
+    rowGet('/hello?work=0', 'JSON only · pure HTTP floor') +
+    rowGet('/heavy', 'CPU + payload heavy workload');
+  let count = '04';
 
   if (ENGINE !== 'none') {
     const [slug, label] = dbInfo(ENGINE);
@@ -68,7 +74,7 @@ function homePage() {
     facts += fact('seeded rows', '10,000');
     rows += rowGet(`/db?id=${Math.floor(Math.random() * ROWS) + 1}`, 'read one row from items');
     rows += rowPost('/write', 'insert one durable row');
-    count = '05';
+    count = '06';
   }
 
   facts += '<div class="fact"><span class="k">status</span><span class="v ready">ready</span></div>';
@@ -192,6 +198,32 @@ function computeWork() {
   return { sum_squares: sum, sha256: sha, reversed, numbers };
 }
 
+function heavyRoundCount(raw) {
+  const n = parseInt(raw || String(HEAVY_ROUNDS), 10);
+  if (!Number.isFinite(n)) return HEAVY_ROUNDS;
+  return Math.max(1, Math.min(4096, n));
+}
+
+// Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+// then a 16 KiB payload derived from the final digest. Must match every stack.
+function computeHeavy(rounds) {
+  const buf = Buffer.alloc(HEAVY_BYTES);
+  for (let i = 0; i < HEAVY_BYTES; i++) buf[i] = HEAVY_PATTERN[i % HEAVY_PATTERN.length];
+  let acc = crypto.createHash('sha256').update(buf).digest();
+  for (let i = 0; i < rounds; i++) {
+    acc = crypto.createHash('sha256').update(acc).update(buf).digest();
+  }
+  const hexSum = acc.toString('hex');
+  const unit = `${hexSum},`;
+  const reps = Math.ceil(HEAVY_PAYLOAD / unit.length);
+  return {
+    rounds,
+    bytes: HEAVY_BYTES,
+    sha256: hexSum.slice(0, 16),
+    payload: unit.repeat(reps).slice(0, HEAVY_PAYLOAD),
+  };
+}
+
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
@@ -217,6 +249,17 @@ async function handleHello(url, res) {
   };
   if (url.searchParams.get('work') !== '0') resp.work = computeWork();
   sendJson(res, 200, resp);
+}
+
+function handleHeavy(url, res) {
+  const rounds = heavyRoundCount(url.searchParams.get('rounds'));
+  sendJson(res, 200, {
+    ok: true,
+    runtime: `node ${process.version}`,
+    mode: 'heavy',
+    work: computeHeavy(rounds),
+    ts: Date.now(),
+  });
 }
 
 async function handleDb(url, res) {
@@ -381,6 +424,7 @@ async function main() {
     const url = new URL(req.url, 'http://localhost');
     try {
       if (url.pathname === '/hello') return await handleHello(url, res);
+      if (url.pathname === '/heavy') return handleHeavy(url, res);
       if (url.pathname === '/') return sendHtml(res, 200, homePage());
       if (url.pathname === '/info') return sendJson(res, 200, info);
       if (url.pathname === '/db') return await handleDb(url, res);

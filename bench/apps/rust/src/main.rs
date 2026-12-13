@@ -16,6 +16,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ROWS: i64 = 10000;
+const HEAVY_BYTES: usize = 65536;
+const HEAVY_ROUNDS: usize = 256;
+const HEAVY_PAYLOAD: usize = 16384;
+const HEAVY_PATTERN: &[u8] = b"litebenchy-heavy-";
 
 const HOME_HTML: &str = include_str!("home.html");
 
@@ -66,6 +70,24 @@ struct Work {
 }
 
 #[derive(Serialize)]
+struct Heavy {
+    ok: bool,
+    runtime: String,
+    mode: String,
+    work: HeavyWork,
+    ts: u128,
+}
+
+// Deterministic CPU + payload bundle shared by every stack.
+#[derive(Serialize)]
+struct HeavyWork {
+    rounds: usize,
+    bytes: usize,
+    sha256: String,
+    payload: String,
+}
+
+#[derive(Serialize)]
 struct Item {
     id: i64,
     name: String,
@@ -80,6 +102,11 @@ struct HelloQuery {
 #[derive(Deserialize)]
 struct DbQuery {
     id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct HeavyQuery {
+    rounds: Option<usize>,
 }
 
 fn now_ms() -> u128 {
@@ -112,6 +139,45 @@ fn compute_work() -> Work {
         reversed: "hello, world".chars().rev().collect(),
         numbers: (1..=10).map(|i| i * 2).collect(),
     }
+}
+
+fn compute_heavy(rounds: usize) -> HeavyWork {
+    let mut buf = Vec::with_capacity(HEAVY_BYTES);
+    while buf.len() < HEAVY_BYTES {
+        let take = (HEAVY_BYTES - buf.len()).min(HEAVY_PATTERN.len());
+        buf.extend_from_slice(&HEAVY_PATTERN[..take]);
+    }
+    let mut acc = Sha256::digest(&buf).to_vec();
+    for _ in 0..rounds {
+        let mut h = Sha256::new();
+        h.update(&acc);
+        h.update(&buf);
+        acc = h.finalize().to_vec();
+    }
+    let hexsum = hex::encode(&acc);
+    let unit = format!("{hexsum},");
+    let mut payload = String::with_capacity(HEAVY_PAYLOAD + unit.len());
+    while payload.len() < HEAVY_PAYLOAD {
+        payload.push_str(&unit);
+    }
+    payload.truncate(HEAVY_PAYLOAD);
+    HeavyWork {
+        rounds,
+        bytes: HEAVY_BYTES,
+        sha256: hexsum[..16].to_string(),
+        payload,
+    }
+}
+
+async fn heavy(Query(q): Query<HeavyQuery>) -> impl IntoResponse {
+    let rounds = q.rounds.unwrap_or(HEAVY_ROUNDS).clamp(1, 4096);
+    Json(Heavy {
+        ok: true,
+        runtime: "rust".to_string(),
+        mode: "heavy".to_string(),
+        work: compute_heavy(rounds),
+        ts: now_ms(),
+    })
 }
 
 async fn hello(Query(q): Query<HelloQuery>) -> impl IntoResponse {
@@ -155,7 +221,8 @@ async fn home(State(st): State<AppState>) -> Html<String> {
     let mut facts = fact("runtime", "rust");
     let mut rows = row_get("/hello", "5-op unit-of-work bundle");
     rows.push_str(&row_get("/hello?work=0", "JSON only · pure HTTP floor"));
-    let mut count = "03";
+    rows.push_str(&row_get("/heavy", "CPU + payload heavy workload"));
+    let mut count = "04";
 
     if engine != "none" {
         let (slug, label) = match engine.as_str() {
@@ -175,7 +242,7 @@ async fn home(State(st): State<AppState>) -> Html<String> {
             "read one row from items",
         ));
         rows.push_str(&row_post("/write", "insert one durable row"));
-        count = "05";
+        count = "06";
     }
 
     facts.push_str("<div class=\"fact\"><span class=\"k\">status</span><span class=\"v ready\">ready</span></div>");
@@ -566,6 +633,7 @@ async fn main() {
     };
     let app = Router::new()
         .route("/hello", get(hello))
+        .route("/heavy", get(heavy))
         .route("/", get(home))
         .route("/info", get(info_handler))
         .route("/db", get(db_handler))

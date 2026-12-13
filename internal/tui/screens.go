@@ -9,6 +9,7 @@ import (
 
 	"litebenchy/internal/creds"
 	"litebenchy/internal/exec"
+	"litebenchy/internal/results"
 )
 
 const liveSampleLimit = 9
@@ -37,6 +38,8 @@ func (m Model) viewScreen(width int) string {
 		return m.viewPairing(width)
 	case scrWhat:
 		return m.viewWhat(width)
+	case scrRunMode:
+		return m.viewRunMode(width)
 	case scrRemember:
 		return m.viewRemember(width)
 	case scrProjects:
@@ -238,6 +241,24 @@ func (m Model) viewWhat(width int) string {
 		body, width)
 }
 
+func (m Model) viewRunMode(width int) string {
+	body := renderChoices(m.choices, m.cursor, width)
+	if m.who.Scope != nil {
+		kind := "good"
+		if !m.who.HasAdmin() {
+			kind = "warn"
+		}
+		body += "\n\n" + badge(kind, "token scope "+m.who.ScopeValue()) +
+			"  " + dimStyle.Render("the quick run needs admin to deploy and delete the fixture")
+	}
+	if m.err != "" {
+		body += "\n\n" + badStyle.Render("✕ "+m.err)
+	}
+	return renderCard("Benchmark mode",
+		"Choose a preset or build your own plan.",
+		body, width)
+}
+
 func (m Model) viewProjects(width int) string {
 	var body strings.Builder
 	if m.busy && len(m.projects) == 0 {
@@ -344,6 +365,9 @@ func (m Model) viewCustomProfile(width int) string {
 }
 
 func (m Model) viewReview(width int) string {
+	if m.plan.Mode == exec.ModeQuick {
+		return m.viewQuickReview(width)
+	}
 	plan := m.plan
 	left := strings.Builder{}
 	left.WriteString(labelStyle.Render("TARGET") + "\n")
@@ -423,6 +447,59 @@ func (m Model) viewReview(width int) string {
 		body, width)
 }
 
+func (m Model) viewQuickReview(width int) string {
+	plan := m.plan
+	q := plan.Quick
+	left := strings.Builder{}
+	left.WriteString(labelStyle.Render("TARGET") + "\n")
+	left.WriteString(wordmarkStyle.Render("LiteBin") + "  " + fit(m.server, width-12) + "\n")
+	left.WriteString(mutedStyle.Render("Litebenchy score") + "\n")
+	left.WriteString("\n" + labelStyle.Render("PLAN") + "\n")
+	if q != nil {
+		first := q.Auto.Start
+		if first < 1 {
+			first = 1
+		}
+		mins := float64(q.Auto.BudgetSec) / 60
+		if mins <= 0 {
+			mins = 10
+		}
+		left.WriteString(fmt.Sprintf("heavy workload · auto VUs %d, %d, %d…\n", first, first*2, first*4))
+		left.WriteString(fmt.Sprintf("until break · %g min cap\n", mins))
+	}
+	left.WriteString("\n" + labelStyle.Render("PROFILE") + "\n")
+	left.WriteString(wordmarkStyle.Render("Auto") + "\n")
+
+	right := strings.Builder{}
+	right.WriteString(labelStyle.Render("CLEANUP") + "\n")
+	if plan.Cleanup {
+		right.WriteString(goodStyle.Render("delete project + volume after the run") + "\n")
+	} else {
+		right.WriteString(dimStyle.Render("no cleanup") + "\n")
+	}
+	right.WriteString("\n" + labelStyle.Render("TOKEN") + "\n")
+	if m.who.Scope != nil {
+		right.WriteString(badge("good", m.who.ScopeValue()) + "\n")
+	} else {
+		right.WriteString(dimStyle.Render("—") + "\n")
+	}
+	right.WriteString("\n" + labelStyle.Render("LOAD GENERATOR") + "\n")
+	right.WriteString(wordmarkStyle.Render("this machine") + "\n")
+	right.WriteString("\n" + labelStyle.Render("OUTPUT") + "\n")
+	right.WriteString(mutedStyle.Render(plan.OutDir) + "\n")
+
+	body := joinColumns(left.String(), right.String(), 4)
+	if strings.Contains(m.meta.Domain, "sslip.io") {
+		body += "\n" + badge("warn", "sslip tryout — TLS may fail; use a real domain for reliable HTTPS")
+	}
+	if m.err != "" {
+		body += "\n\n" + badStyle.Render("✕ "+m.err)
+	}
+	return renderCard("Review plan",
+		"Nothing has run yet. Enter to start; Esc to go back.",
+		body, width)
+}
+
 func (m Model) viewRunning(width int) string {
 	total := m.totalCells()
 	idx := m.current.Index
@@ -479,6 +556,9 @@ func (m Model) viewResults(width int) string {
 	if m.totalElapsed > 0 {
 		body.WriteString(labelStyle.Render("TOTAL ELAPSED") + "  " + wordmarkStyle.Render(formatElapsed(m.totalElapsed)) + "\n\n")
 	}
+	if sc := m.quickScore(); sc != nil {
+		body.WriteString(quickScoreBlock(*sc) + "\n\n")
+	}
 	if len(m.results) == 0 {
 		body.WriteString(dimStyle.Render("no cells completed"))
 		body.WriteString("\n\n" + mutedStyle.Render("n starts a new plan."))
@@ -493,7 +573,11 @@ func (m Model) viewResults(width int) string {
 		cursor = len(m.results) - 1
 	}
 
-	body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "AT-SLA", "BREAK", "ELAPSED", "REPORT")) + "\n")
+	if m.plan.Mode == exec.ModeQuick {
+		body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "RESULT", "RATE", "ELAPSED", "REPORT")) + "\n")
+	} else {
+		body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "AT-SLA", "BREAK", "ELAPSED", "REPORT")) + "\n")
+	}
 	body.WriteString(dimStyle.Render(strings.Repeat("─", min(width-8, 82))) + "\n")
 	hasDips := false
 	for i, r := range m.results {
@@ -511,6 +595,35 @@ func (m Model) viewResults(width int) string {
 		if r.Err != nil {
 			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
 				badStyle.Render("failed: "+fit(r.Err.Error(), 34)) + "\n")
+			continue
+		}
+		if r.Snapshot {
+			status := goodStyle.Render("PASS")
+			if !r.Pass {
+				status = badStyle.Render("FAIL")
+			}
+			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
+				fmt.Sprintf("%-10s ", status) +
+				fmt.Sprintf("%-9s ", fmt.Sprintf("%.0f/%.0f", r.Rate, r.AchievedRPS)) +
+				fmt.Sprintf("%-8s ", formatElapsed(r.Elapsed)) + fit(filepath.Base(r.ReportPath), 32) + "\n")
+			continue
+		}
+		if m.plan.Mode == exec.ModeQuick {
+			at, br := r.Report.Summary()
+			resText := "no break"
+			if br > 0 {
+				resText = fmt.Sprintf("break %d", br)
+			} else if r.Report.Auto != nil {
+				switch r.Report.Auto.StoppedReason {
+				case "budget":
+					resText = "budget"
+				case "max":
+					resText = "ceiling"
+				}
+			}
+			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
+				fmt.Sprintf("%-10s ", resText) + fmt.Sprintf("%-9s ", fmt.Sprintf("%.0f rps", at)) +
+				fmt.Sprintf("%-8s ", formatElapsed(r.Elapsed)) + fit(filepath.Base(r.ReportPath), 32) + "\n")
 			continue
 		}
 		at, br := r.Report.Summary()
@@ -544,7 +657,7 @@ func (m Model) viewResults(width int) string {
 			break
 		}
 	}
-	if overSLA {
+	if overSLA && m.plan.Mode != exec.ModeQuick {
 		body.WriteString("\n" + dimStyle.Render("— no step met the SLA; select the row for its peak observed step.") + "\n")
 	}
 	if m.combinedPath != "" {
@@ -582,6 +695,47 @@ func (m Model) viewResults(width int) string {
 	}
 	body.WriteString("\n\n" + mutedStyle.Render("n starts a new plan; q quits."))
 	return renderCard("Results", "Select a row and open its HTML report.", body.String(), width)
+}
+
+func (m Model) quickScore() *results.Score {
+	for _, r := range m.results {
+		if r.Score != nil {
+			return r.Score
+		}
+	}
+	return nil
+}
+
+func quickScoreBlock(s results.Score) string {
+	verdict := goodStyle.Render("qualified")
+	if !s.Qualified {
+		verdict = warnStyle.Render("unqualified")
+	}
+	var b strings.Builder
+	b.WriteString(labelStyle.Render("LITEBENCHY SCORE") + "  " +
+		accentStyle.Bold(true).Render(fmt.Sprintf("%d", s.Value)) + "  " + verdict + "\n")
+	b.WriteString(dimStyle.Render(fmt.Sprintf(
+		"≈ %d concurrent standard users · heavy %.1f rps · mix %.0f/%.0f/%.0f/%.0f · %.0fs think",
+		s.Value, s.HeavyRPS, s.Mix.Light*100, s.Mix.DBRead*100, s.Mix.DBWrite*100, s.Mix.Heavy*100, s.ThinkSec)) + "\n")
+	for _, g := range s.Gates {
+		label := g.Name
+		if g.RPS > 0 {
+			label += fmt.Sprintf(" @ %.0f rps", g.RPS)
+		}
+		status := goodStyle.Render("PASS")
+		if !g.Pass {
+			status = badStyle.Render("FAIL")
+		}
+		detail := fmt.Sprintf("p95 %.1f ms · fail %.2f%% · %.0f rps", g.P95Ms, g.FailPct, g.AchievedRPS)
+		if g.Dropped > 0 {
+			detail += fmt.Sprintf(" · %d dropped", g.Dropped)
+		}
+		b.WriteString("  " + fmt.Sprintf("%-22s", label) + " " + status + "  " + dimStyle.Render(detail) + "\n")
+	}
+	if s.HeavyStopped != "" && s.HeavyStopped != "break" {
+		b.WriteString("  " + dimStyle.Render("no confirmed break ("+s.HeavyStopped+") — score is a lower bound") + "\n")
+	}
+	return b.String()
 }
 
 func wrapPath(s string, width int) string {
@@ -650,6 +804,9 @@ func (m Model) totalCells() int {
 			return 1
 		}
 		return len(m.plan.Targets)
+	}
+	if m.plan.Mode == exec.ModeQuick {
+		return 4
 	}
 	if len(m.plan.Cells) == 0 {
 		return 1

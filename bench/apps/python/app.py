@@ -24,6 +24,11 @@ POOL = max(1, TOTAL_POOL // WORKERS)
 ROWS = 10000
 PAYLOAD = "abcdefghij" * 20  # 200 chars
 
+HEAVY_BYTES = 65536
+HEAVY_ROUNDS = 256
+HEAVY_PAYLOAD = 16384
+HEAVY_PATTERN = b"litebenchy-heavy-"
+
 CREATE_TABLE = (
     "CREATE TABLE IF NOT EXISTS items ("
     "id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL, payload VARCHAR(512) NOT NULL)"
@@ -73,10 +78,12 @@ DB_INFO = {
 def home_html() -> str:
     icons = icon_span("python", "Python")
     facts = fact("runtime", f"python {sys.version.split()[0]}")
-    rows = row_get("/hello", "5-op unit-of-work bundle") + row_get(
-        "/hello?work=0", "JSON only · pure HTTP floor"
+    rows = (
+        row_get("/hello", "5-op unit-of-work bundle")
+        + row_get("/hello?work=0", "JSON only · pure HTTP floor")
+        + row_get("/heavy", "CPU + payload heavy workload")
     )
-    count = "03"
+    count = "04"
 
     if ENGINE != "none":
         slug, label = DB_INFO.get(ENGINE, ("", ""))
@@ -86,7 +93,7 @@ def home_html() -> str:
         facts += fact("seeded rows", "10,000")
         rows += row_get(f"/db?id={random.randint(1, ROWS)}", "read one row from items")
         rows += row_post("/write", "insert one durable row")
-        count = "05"
+        count = "06"
 
     facts += '<div class="fact"><span class="k">status</span><span class="v ready">ready</span></div>'
     facts += '<div class="fact"><span class="k">docs</span><span class="v"><a href="https://litebenchy.e4dx.com" target="_blank" rel="noreferrer">litebenchy.e4dx.com ↗</a></span></div>'
@@ -246,6 +253,32 @@ def compute_work() -> dict:
         "sha256": _sha256_16(),
         "reversed": "hello, world"[::-1],
         "numbers": [(i + 1) * 2 for i in range(10)],
+    }
+
+
+def heavy_rounds(raw) -> int:
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return HEAVY_ROUNDS
+    return max(1, min(4096, n))
+
+
+# Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+# then a 16 KiB payload derived from the final digest. Must match every stack.
+def compute_heavy(rounds: int) -> dict:
+    buf = (HEAVY_PATTERN * (HEAVY_BYTES // len(HEAVY_PATTERN) + 1))[:HEAVY_BYTES]
+    acc = hashlib.sha256(buf).digest()
+    for _ in range(rounds):
+        acc = hashlib.sha256(acc + buf).digest()
+    hex_sum = acc.hex()
+    unit = hex_sum + ","
+    reps = (HEAVY_PAYLOAD + len(unit) - 1) // len(unit)
+    return {
+        "rounds": rounds,
+        "bytes": HEAVY_BYTES,
+        "sha256": hex_sum[:16],
+        "payload": (unit * reps)[:HEAVY_PAYLOAD],
     }
 
 
@@ -472,6 +505,21 @@ async def app(scope, receive, send):
         if qs.get("work", ["1"])[0] != "0":
             resp["work"] = compute_work()
         await send_json(send, 200, resp)
+        return
+
+    if path == "/heavy":
+        rounds = heavy_rounds(qs.get("rounds", [str(HEAVY_ROUNDS)])[0])
+        await send_json(
+            send,
+            200,
+            {
+                "ok": True,
+                "runtime": f"python {sys.version.split()[0]}",
+                "mode": "heavy",
+                "work": compute_heavy(rounds),
+                "ts": int(asyncio.get_event_loop().time() * 1000),
+            },
+        )
         return
 
     if path == "/db":

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ type Mode string
 const (
 	ModeURL   Mode = "url"
 	ModeSuite Mode = "suite"
+	ModeQuick Mode = "quick"
 )
 
 // Target is one URL-mode target.
@@ -51,6 +53,7 @@ type Plan struct {
 	Server   string
 	Token    string
 	Meta     litebin.Meta
+	Quick    *Quick
 	OutDir   string
 	K6Path   string
 	Insecure bool
@@ -72,12 +75,39 @@ type Event struct {
 
 // Result is one completed cell.
 type Result struct {
-	Cell       string
-	ReportPath string
-	Report     results.Report
-	Elapsed    time.Duration
-	Aborted    bool
-	Err        error
+	Cell        string
+	ReportPath  string
+	Report      results.Report
+	Elapsed     time.Duration
+	Aborted     bool
+	Snapshot    bool
+	Rate        float64
+	AchievedRPS float64
+	Pass        bool
+	Score       *results.Score
+	Err         error
+}
+
+// Quick is the one-click Litebenchy profile.
+type Quick struct {
+	Mix         results.Mix
+	ThinkSec    float64
+	SLAms       int
+	Auto        results.AutoInfo
+	Duration    string
+	SampleLimit int
+}
+
+// DefaultQuick returns the reference mix and auto sweep used by "Run litebenchy".
+func DefaultQuick() Quick {
+	return Quick{
+		Mix:         results.Mix{Light: 0.70, DBRead: 0.10, DBWrite: 0.10, Heavy: 0.10},
+		ThinkSec:    5,
+		SLAms:       1000,
+		Auto:        results.AutoInfo{Start: 1, Step: 25, Max: 2000, Confirm: 1, BudgetSec: 600},
+		Duration:    "10s",
+		SampleLimit: 32,
+	}
 }
 
 func cfgFor(plan Plan, label, targetURL, method, body string, t Target) config.Config {
@@ -91,6 +121,8 @@ func cfgFor(plan Plan, label, targetURL, method, body string, t Target) config.C
 		VUs:           plan.Profile.VUs,
 		Duration:      plan.Profile.Duration,
 		Reps:          plan.Profile.Reps,
+		PreVUs:        50,
+		MaxVUs:        300,
 		OutDir:        plan.OutDir,
 		K6Path:        plan.K6Path,
 		Insecure:      plan.Insecure,
@@ -166,6 +198,10 @@ func Run(ctx context.Context, plan Plan, onEvent func(Event)) ([]Result, error) 
 			}
 		}
 		return out, nil
+	}
+
+	if plan.Mode == ModeQuick {
+		return runQuick(ctx, plan, emit)
 	}
 
 	client, err := litebin.New(plan.Server, plan.Token, plan.Insecure)
@@ -434,4 +470,229 @@ func warmup(ctx context.Context, base string, cell suite.Cell, insecure bool) {
 		case <-time.After(40 * time.Millisecond):
 		}
 	}
+}
+
+// runQuick deploys Go + SQLite once, measures heavy capacity with an auto-VU
+// sweep, then checks the light/DB gates at the rates the heavy score implies.
+func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error) {
+	q := plan.Quick
+	if q == nil {
+		def := DefaultQuick()
+		q = &def
+	}
+	client, err := litebin.New(plan.Server, plan.Token, plan.Insecure)
+	if err != nil {
+		return nil, err
+	}
+	meta := plan.Meta
+	if meta.Domain == "" {
+		meta, err = client.Meta(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	cell := suite.QuickCell()
+	projectID := cell.ProjectID()
+	emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "pre-cleanup", Message: "removing stale project"})
+	_ = client.DeleteProject(ctx, projectID)
+	emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "deploy", Message: "deploying " + cell.Image})
+	deploy, deployErr := client.DeployCompose(ctx, projectID, suite.Compose(cell))
+	if deployErr != nil {
+		emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "error", Err: deployErr})
+		cleanup(client, projectID)
+		return []Result{{Cell: cell.Label, Err: deployErr}}, nil
+	}
+	emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "health", Message: "waiting for running + /health"})
+	p, waitErr := client.WaitRunning(ctx, projectID, 4*time.Minute)
+	if waitErr != nil {
+		emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "error", Err: waitErr})
+		cleanup(client, projectID)
+		return []Result{{Cell: cell.Label, Err: waitErr}}, nil
+	}
+	base := client.URL(meta, p)
+	if deploy.URL != nil && strings.TrimSpace(*deploy.URL) != "" {
+		base = strings.TrimRight(strings.TrimSpace(*deploy.URL), "/")
+	}
+	if err := waitHealthy(ctx, base, cell, plan.Insecure); err != nil {
+		emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "error", Err: err})
+		cleanup(client, projectID)
+		return []Result{{Cell: cell.Label, Err: err}}, nil
+	}
+	info := fetchRuntimeInfo(ctx, base, plan.Insecure)
+	out := make([]Result, 0, 4)
+
+	// Heavy auto sweep anchors the score.
+	emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "warm", Message: "warming the heavy path"})
+	warmup(ctx, base, suite.Cell{Mode: "heavy", Path: "/heavy", Method: "GET"}, plan.Insecure)
+	heavyCfg := quickCfg(plan, "quick:heavy", joinURL(base, "/heavy"), "GET")
+	heavyCfg.AutoVUs = true
+	heavyCfg.VUStart = q.Auto.Start
+	heavyCfg.VUStep = q.Auto.Step
+	heavyCfg.VUMax = q.Auto.Max
+	heavyCfg.VUConfirm = q.Auto.Confirm
+	heavyCfg.AutoBudgetSec = q.Auto.BudgetSec
+	emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "run", Message: "auto VUs until p95 > SLA"})
+	heavyStart := time.Now()
+	heavyRep, runErr := runner.RunWithProgress(ctx, heavyCfg, func(ev runner.Event) {
+		emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
+	})
+	heavyRep.Runtime = info
+	heavyRes := Result{Cell: "quick:heavy", Report: heavyRep, Err: runErr, Elapsed: time.Since(heavyStart)}
+	if runErr != nil {
+		heavyRes.Aborted = ctx.Err() != nil
+		emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "error", Err: runErr})
+		cleanup(client, projectID)
+		return []Result{heavyRes}, runErr
+	}
+
+	h, _ := heavyRep.Summary()
+	heavyVUs := 0
+	if heavyRep.Auto != nil {
+		heavyVUs = heavyRep.Auto.LastPassVUs
+	}
+	totalRate := 0.0
+	if q.Mix.Heavy > 0 {
+		totalRate = h / q.Mix.Heavy
+	}
+	gates := make([]results.Gate, 0, 3)
+	qualified := h > 0 && totalRate > 0
+
+	if totalRate > 0 {
+		lightRate := totalRate * q.Mix.Light
+		dbReadRate := totalRate * q.Mix.DBRead
+		dbWriteRate := totalRate * q.Mix.DBWrite
+
+		lightRes := runQuickSnapshot(ctx, plan, base, "quick:light", "/hello", "GET", lightRate, info, 2, emit)
+		out = append(out, lightRes)
+		lightGate := gateFrom("light", lightRate, lightRes.Report)
+		gates = append(gates, lightGate)
+		qualified = qualified && lightGate.Pass && lightRes.Err == nil
+
+		readRes := runQuickSnapshot(ctx, plan, base, "quick:db-read", "/db?id={id}", "GET", dbReadRate, info, 3, emit)
+		out = append(out, readRes)
+		readGate := gateFrom("db-read", dbReadRate, readRes.Report)
+		gates = append(gates, readGate)
+		qualified = qualified && readGate.Pass && readRes.Err == nil
+
+		writeRes := runQuickSnapshot(ctx, plan, base, "quick:db-write", "/write", "POST", dbWriteRate, info, 4, emit)
+		out = append(out, writeRes)
+		writeGate := gateFrom("db-write", dbWriteRate, writeRes.Report)
+		gates = append(gates, writeGate)
+		qualified = qualified && writeGate.Pass && writeRes.Err == nil
+	} else {
+		gates = append(gates,
+			results.Gate{Name: "light"},
+			results.Gate{Name: "db-read"},
+			results.Gate{Name: "db-write"},
+		)
+	}
+
+	heavyStopped := ""
+	if heavyRep.Auto != nil {
+		heavyStopped = heavyRep.Auto.StoppedReason
+	}
+	score := results.Score{
+		Value:        quickScore(h, q.ThinkSec, q.Mix.Heavy),
+		HeavyRPS:     round2(h),
+		HeavyVUs:     heavyVUs,
+		HeavyStopped: heavyStopped,
+		ThinkSec:     q.ThinkSec,
+		Mix:          q.Mix,
+		Gates:        gates,
+		Qualified:    qualified,
+	}
+	heavyRep.Score = &score
+	heavyRes.Score = &score
+	heavyRes.Report = heavyRep
+	if path, werr := report.Write(plan.OutDir, heavyRep); werr == nil {
+		heavyRes.ReportPath = path
+	} else {
+		heavyRes.Err = werr
+	}
+	out = append([]Result{heavyRes}, out...)
+
+	emit(Event{Index: 1, Total: 4, Cell: cell.Label, Stage: "delete", Message: "removing project + volumes"})
+	cleanup(client, projectID)
+	return out, nil
+}
+
+func quickCfg(plan Plan, label, targetURL, method string) config.Config {
+	q := plan.Quick
+	if q == nil {
+		def := DefaultQuick()
+		q = &def
+	}
+	return config.Config{
+		TargetURL:   targetURL,
+		Cell:        label,
+		SLAms:       q.SLAms,
+		Think:       0.2,
+		RealThink:   q.ThinkSec,
+		SampleLimit: q.SampleLimit,
+		VUs:         []int{q.Auto.Start},
+		Duration:    q.Duration,
+		Reps:        1,
+		PreVUs:      50,
+		MaxVUs:      300,
+		OutDir:      plan.OutDir,
+		K6Path:      plan.K6Path,
+		Insecure:    plan.Insecure,
+		Method:      method,
+	}
+}
+
+func runQuickSnapshot(ctx context.Context, plan Plan, base, label, path, method string, rate float64, info *results.RuntimeInfo, index int, emit func(Event)) Result {
+	if rate <= 0 {
+		return Result{Cell: label, Snapshot: true, Rate: rate, Err: fmt.Errorf("no capacity to derive %s gate", label)}
+	}
+	cfg := quickCfg(plan, label, joinURL(base, path), method)
+	cfg.Rate = rate
+	cfg.VUs = []int{cfg.PreVUs}
+	warmup(ctx, base, suite.Cell{Mode: label, Path: path, Method: method}, plan.Insecure)
+	emit(Event{Index: index, Total: 4, Cell: label, Stage: "run", Message: fmt.Sprintf("snapshot at %.0f req/s", rate)})
+	start := time.Now()
+	rep, err := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
+		emit(Event{Index: index, Total: 4, Cell: label, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
+	})
+	rep.Runtime = info
+	res := Result{
+		Cell: label, Report: rep, Err: err, Snapshot: true, Rate: rate,
+		Elapsed: time.Since(start),
+	}
+	if len(rep.Runs) > 0 && len(rep.Runs[0].Samples) > 0 {
+		s := rep.Runs[0].Samples[0]
+		res.Pass, res.AchievedRPS = s.Pass, s.RPS
+	}
+	if err == nil {
+		if p, werr := report.Write(plan.OutDir, rep); werr == nil {
+			res.ReportPath = p
+		} else {
+			res.Err = werr
+		}
+	}
+	emit(Event{Index: index, Total: 4, Cell: label, Stage: stageForResult(res), ReportPath: res.ReportPath, Err: res.Err})
+	return res
+}
+
+func gateFrom(name string, rate float64, rep results.Report) results.Gate {
+	g := results.Gate{Name: name, RPS: round2(rate)}
+	if len(rep.Runs) > 0 && len(rep.Runs[0].Samples) > 0 {
+		s := rep.Runs[0].Samples[0]
+		g.AchievedRPS, g.P95Ms, g.FailPct, g.Dropped, g.Pass = s.RPS, s.P95Ms, s.FailPct, s.Dropped, s.Pass
+	}
+	return g
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+// quickScore turns heavy RPS into estimated concurrent standard users.
+func quickScore(heavyRPS, thinkSec, heavyShare float64) int {
+	if heavyRPS <= 0 || thinkSec <= 0 || heavyShare <= 0 {
+		return 0
+	}
+	users := heavyRPS * thinkSec / heavyShare
+	return int(math.Round(users/10) * 10)
 }

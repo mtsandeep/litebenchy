@@ -137,11 +137,41 @@
     {{if ne .Rep.AuthMode "none"}}<div><span>Auth</span> <b>{{.Rep.AuthMode}}</b></div>{{end}}
     {{if .Rep.Insecure}}<div><span>TLS verify</span> <b>off</b></div>{{end}}
     <div><span>Step</span> <b>{{.Rep.Duration}}</b></div>
+    {{if .Rep.Mode}}<div><span>Mode</span> <b>{{.Rep.Mode}}{{if .Rep.Rate}} · {{f1 .Rep.Rate}} rps{{end}}</b></div>{{end}}
+    {{if .Rep.Auto}}<div><span>Auto stop</span> <b>{{.Rep.Auto.StoppedReason}}</b></div>{{end}}
     <div><span>Reps</span> <b>{{.Rep.Reps}}</b></div>
     <div><span>Run time</span> <b>{{secs .Rep.ElapsedSec}}</b></div>
     {{if .Rep.Runtime}}<div><span>Runtime</span> <b>{{.Rep.Runtime.Summary}}</b></div>{{end}}
     <div><span>VU steps</span> <b>{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}</b></div>
   </div>
+
+  {{if .Rep.Score}}
+  <section class="note" style="border-left-color:var(--good);">
+    <h2>Litebenchy score: {{.Rep.Score.Value}}
+      <span class="badge">{{if .Rep.Score.Qualified}}qualified{{else}}unqualified{{end}}</span>
+    </h2>
+    <p>≈ <b>{{.Rep.Score.Value}}</b> concurrent standard users · heavy <b>{{f1 .Rep.Score.HeavyRPS}} rps</b>
+      ({{.Rep.Score.HeavyVUs}} VUs) · mix {{pct .Rep.Score.Mix.Light}}/{{pct .Rep.Score.Mix.DBRead}}/{{pct .Rep.Score.Mix.DBWrite}}/{{pct .Rep.Score.Mix.Heavy}} · {{.Rep.Score.ThinkSec}}s think.</p>
+    <table>
+      <thead><tr><th>Gate</th><th>Target</th><th>Achieved</th><th>p95</th><th>Fail</th><th>Dropped</th><th>Result</th></tr></thead>
+      <tbody>
+      {{range .Rep.Score.Gates}}
+        <tr>
+          <td>{{.Name}}</td>
+          <td>{{f1 .RPS}} rps</td>
+          <td>{{f1 .AchievedRPS}} rps</td>
+          <td>{{f1 .P95Ms}} ms</td>
+          <td>{{f1 .FailPct}}%</td>
+          <td>{{.Dropped}}</td>
+          <td>{{if .Pass}}<span class="ok">PASS</span>{{else}}<span class="fail-bad">FAIL</span>{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{if not .Rep.Score.Qualified}}<p><b>Unqualified:</b> a standard-load gate failed, so the heavy score is an upper bound for this mix.</p>{{end}}
+    {{if and .Rep.Score.HeavyStopped (ne .Rep.Score.HeavyStopped "break")}}<p><b>No confirmed break</b> ({{.Rep.Score.HeavyStopped}}) — the score is a lower bound.</p>{{end}}
+  </section>
+  {{end}}
 
   <section class="scoreboard">
     <div class="lead {{if .OverSLA}}warn{{else if ge .AtSLA 50.0}}good{{else if ge .AtSLA 10.0}}warn{{else}}bad{{end}}">
@@ -170,7 +200,7 @@
         <span class="s">{{if .OverSLA}}no rep met the SLA{{else}}at SLA{{end}}</span>
       </div>
       <div class="stat">
-        <span class="k">Concurrent users</span>
+        <span class="k">{{if .Rep.Score}}Heavy-only users{{else}}Concurrent users{{end}}</span>
         <span class="v good">{{if .EstUsers}}≈ {{.EstUsers}}{{else}}—{{end}}</span>
         <span class="s">{{.RealThink}}s think{{if .EstVus}} · vs {{.EstVus}} VUs tested{{end}}</span>
       </div>
@@ -186,9 +216,10 @@
   <div class="note">
     <h2>What this means (read before quoting the number)</h2>
     <p>This is a <b>single-endpoint, closed-loop</b> test: each VU sends one request to the target URL <b>as-is</b>, waits for the response, then sleeps <b>{{.Rep.ThinkSec}}s</b>. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".</p>
-    <p>Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code>{{if .EstUsers}} — for this run that's <b>≈ {{.EstUsers}} users</b> at a {{.RealThink}}s think time (service ~{{f1 .EstLatency}}ms), versus the {{.EstVus}} VUs tested{{end}}. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
+    <p>{{if .Rep.Score}}Heavy-only: {{end}}Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code>{{if .EstUsers}} — for this run that's <b>≈ {{.EstUsers}} users</b> at a {{.RealThink}}s think time (service ~{{f1 .EstLatency}}ms), versus the {{.EstVus}} VUs tested{{end}}. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
   </div>
 
+  {{if ne .Rep.Mode "snapshot"}}
   <section>
     <h2>Throughput &amp; latency</h2>
     <div class="legend"><span><i style="background:var(--good)"></i>best rep</span><span><i style="background:var(--blue)"></i>other reps</span><span><i style="background:var(--warn)"></i>SLA</span></div>
@@ -197,7 +228,9 @@
       <div class="chart"><h3>p95 latency (ms) vs VUs</h3><canvas id="p95Chart"></canvas></div>
     </div>
   </section>
+  {{end}}
 
+  {{if ne .Rep.Mode "snapshot"}}
   <section>
     <h2>Per-rep best</h2>
     <table>
@@ -218,6 +251,7 @@
     {{if .OverSLA}}<p class="lead-note">— no step in this rep met the SLA; the peak observed step is shown (p95 in red).</p>{{end}}
     {{if .Dips}}<p class="lead-note">* transient dip at a lower VU step; a higher step passed, so it did not set the break point.</p>{{end}}
   </section>
+  {{end}}
 
   <section>
     <h2>Details</h2>

@@ -17,6 +17,9 @@ var DBs = []string{"sqlite", "mysql", "postgres"}
 // Modes are the database workloads the fixture apps expose.
 var Modes = []string{"read", "write"}
 
+// HeavyMode is the no-database CPU + payload workload.
+const HeavyMode = "heavy"
+
 // Profile is a reusable load-test profile.
 type Profile struct {
 	Name        string
@@ -35,6 +38,9 @@ func Profiles() []Profile {
 		{Name: "Smoke", SLAms: 1000, Think: 0.2, RealThink: 5, VUs: []int{10, 25, 50}, Duration: "3s", Reps: 1, SampleLimit: 16},
 		{Name: "Standard", SLAms: 1000, Think: 0.2, RealThink: 5, VUs: []int{10, 25, 50, 100}, Duration: "10s", Reps: 3, SampleLimit: 16},
 		{Name: "Full", SLAms: 1000, Think: 0.2, RealThink: 5, VUs: []int{10, 25, 50, 100, 200}, Duration: "10s", Reps: 3, SampleLimit: 16},
+		// Heavy starts low because the ~50 ms /heavy request saturates a
+		// 1 vCPU box at single-digit VU counts.
+		{Name: "Heavy", SLAms: 1000, Think: 0.2, RealThink: 5, VUs: []int{1, 2, 4, 8, 16, 32, 64}, Duration: "10s", Reps: 1, SampleLimit: 16},
 	}
 }
 
@@ -86,6 +92,16 @@ func newNoDB(stack string) Cell {
 	}
 }
 
+// newHeavy is the no-database CPU + payload workload. It uses the same image
+// and deployment as the no-DB cell; only the measured path changes.
+func newHeavy(stack string) Cell {
+	return Cell{
+		Stack: stack, DB: "none", Mode: HeavyMode,
+		Label: stack + ":" + HeavyMode, Image: imageFor(stack),
+		Path: "/heavy", Method: "GET",
+	}
+}
+
 func newDB(stack, db, mode string) Cell {
 	path := "/db?id={id}"
 	if mode == "write" {
@@ -124,13 +140,17 @@ func newPhase(mode string) Phase {
 }
 
 // Custom builds a matrix from the selected stacks, databases, and modes.
-// hello adds one no-database cell per stack. combine runs every selected mode
-// in one deployment per stack × database; otherwise each mode gets its own.
-func Custom(stacks, dbs, modes []string, hello, combine bool) []Cell {
+// hello and heavy add one no-database cell per stack. combine runs every
+// selected mode in one deployment per stack × database; otherwise each mode
+// gets its own.
+func Custom(stacks, dbs, modes []string, hello, heavy, combine bool) []Cell {
 	out := make([]Cell, 0)
 	for _, stack := range stacks {
 		if hello {
 			out = append(out, newNoDB(stack))
+		}
+		if heavy {
+			out = append(out, newHeavy(stack))
 		}
 		for _, db := range dbs {
 			if combine {
@@ -151,6 +171,24 @@ func Custom(stacks, dbs, modes []string, hello, combine bool) []Cell {
 				out = append(out, newDB(stack, db, mode))
 			}
 		}
+	}
+	return out
+}
+
+// QuickCell is the one-click Litebenchy deployment: Go with SQLite, so the
+// same container can serve the light, DB, and heavy phases.
+func QuickCell() Cell {
+	return Cell{
+		Stack: "go", DB: "sqlite", Mode: "quick",
+		Label: "quick", Image: imageFor("go"),
+	}
+}
+
+// Heavy is Table C: every stack on the no-database CPU + payload workload.
+func Heavy() []Cell {
+	out := make([]Cell, 0, len(Stacks))
+	for _, s := range Stacks {
+		out = append(out, newHeavy(s))
 	}
 	return out
 }
@@ -232,6 +270,8 @@ func (c Cell) ProjectID() string {
 		if c.Mode != "" {
 			id += "-" + c.Mode
 		}
+	} else if c.Mode == HeavyMode {
+		id += "-" + HeavyMode
 	}
 	id = strings.ToLower(id)
 	var b strings.Builder
@@ -364,6 +404,8 @@ func CountByKind(cells []Cell) map[string]int {
 	out := map[string]int{}
 	for _, c := range cells {
 		switch {
+		case c.Mode == HeavyMode:
+			out["heavy"]++
 		case c.DB == "none":
 			out["no-db"]++
 		case c.Mode == "read":
@@ -378,6 +420,9 @@ func CountByKind(cells []Cell) map[string]int {
 // Describe is a short human label.
 func (c Cell) Describe() string {
 	if c.DB == "none" {
+		if c.Mode == HeavyMode {
+			return fmt.Sprintf("%s — heavy (CPU + payload)", c.Stack)
+		}
 		return fmt.Sprintf("%s — no DB", c.Stack)
 	}
 	return fmt.Sprintf("%s + %s — %s", c.Stack, c.DB, c.Mode)
