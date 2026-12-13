@@ -35,7 +35,7 @@ func main() {
 	flag.StringVar(&vusRaw, "vus", joinInts(cfg.VUs), "comma-separated VU steps")
 	flag.StringVar(&cfg.Duration, "duration", cfg.Duration, "duration per VU step")
 	flag.IntVar(&cfg.Reps, "reps", cfg.Reps, "repetitions")
-	flag.BoolVar(&cfg.AutoVUs, "auto", false, "auto VUs: double, confirm, refine until the SLA breaks")
+	flag.BoolVar(&cfg.AutoVUs, "auto", false, "auto VUs: double, confirm, step up from the last pass")
 	flag.IntVar(&cfg.VUStart, "vu-start", cfg.VUStart, "auto mode: first VU step (doubles from here)")
 	flag.IntVar(&cfg.VUStep, "vu-step", cfg.VUStep, "auto mode: max refinement resolution (VUs)")
 	flag.IntVar(&cfg.VUMax, "vu-max", cfg.VUMax, "auto mode: hard VU ceiling")

@@ -234,12 +234,12 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
 - Runner: `k6` (invoked by litebenchy)
 - **Auto-VU mode** (`--auto`) doubles from `--vu-start` (default 1): 1, 2, 4,
   8… until a step fails, reruns the failing step `--vu-confirm` times (default
-  1), then binary-refines between the last pass and the first confirmed fail
-  until the gap is at most `min(--vu-step, 10% of the last pass)` (default 25
-  VUs). It stops at the confirmed break, a **10-minute budget**
-  (`--auto-budget`), or the **2000 VU ceiling** (`--vu-max`); the latter two
-  are safety stops, not capacity limits. If either is hit without a break, the
-  run reports that instead of a break point.
+  1), then steps up from the last pass by `min(--vu-step, 10% of the last pass)`
+  (default 25 VUs) until the next step fails. It stops at the confirmed break,
+  a **10-minute budget** (`--auto-budget`), or the **2000 VU ceiling**
+  (`--vu-max`); the latter two are safety stops, not capacity limits. If either
+  is hit without a break, the run reports that instead of a break point. A
+  **2 s settle** between k6 runs lets the server drain before the next read.
 - **Snapshot mode** (`--rate N`) uses k6's constant-arrival-rate executor at N
   req/s; a snapshot fails on p95, failure rate, or dropped iterations.
 
@@ -250,7 +250,7 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
 `Run litebenchy` deploys **Go + SQLite** once, then:
 
 1. Runs the **heavy auto sweep** (`/heavy`) — doubles VUs, confirms a failure,
-   then binary-refines — to find the highest passing RPS `H`.
+   then steps up from the last pass — to find the highest passing RPS `H`.
 2. Runs fixed-load **snapshots** at the rates implied by a reference mix:
    - `R_total = H / f_heavy`
    - light = `R_total × f_light`, DB read = `R_total × f_db_read`, DB write = `R_total × f_db_write`.
@@ -334,7 +334,7 @@ Disk is **not** inferred from the web benchmark (per-request file reads hit page
 |---|---|
 | No-DB workload | `/hello` light bundle (JSON + Σi² + sha256 + reverse + numbers) |
 | Heavy workload | `/heavy` 256-round CPU chain + 16 KiB payload; Table C uses the Heavy profile |
-| Auto-VU mode | Double 1, 2, 4…, confirm a failure, binary-refine; 10-min budget / 2000 VU ceiling |
+| Auto-VU mode | Double 1, 2, 4…, confirm a failure, step up from the last pass; 10-min budget / 2000 VU ceiling |
 | Litebenchy score | `50 × heavy RPS`, gated by light/DB snapshots at the implied rates |
 | File read / disk in web test | No; `fio` separately |
 | Stacks | Go, Rust, Node, Python, PHP (runtime floors) |

@@ -12,11 +12,11 @@ type Config struct {
 	Duration    string
 	Reps        int
 
-	// AutoVUs doubles from VUStart (1, 2, 4…) until the SLA breaks, then
-	// binary-refines the gap down to min(VUStep, 10% of the last pass). VUMax
-	// is the safety ceiling; VUConfirm reruns a failing step that many times
-	// before the break is accepted (0 disables confirmation). AutoBudgetSec
-	// bounds the whole sweep.
+	// AutoVUs doubles from VUStart (1, 2, 4…) until the SLA breaks, then steps
+	// up from the last pass by min(VUStep, 10% of the last pass) until the next
+	// step fails. VUMax is the safety ceiling; VUConfirm reruns a failing step
+	// that many times before the break is accepted (0 disables confirmation).
+	// AutoBudgetSec bounds the whole sweep.
 	AutoVUs       bool
 	VUStart       int
 	VUStep        int

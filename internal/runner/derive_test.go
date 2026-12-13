@@ -2,6 +2,7 @@ package runner
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"litebenchy/internal/results"
@@ -69,6 +70,21 @@ func TestDeriveSustainedFailure(t *testing.T) {
 	}
 	if len(dips) != 0 {
 		t.Fatalf("all-bad dips = %v, want none", dips)
+	}
+}
+
+func TestSnapshotRateAndScript(t *testing.T) {
+	if got := snapshotRate(1228.9899999999998); got != 1229 {
+		t.Fatalf("snapshotRate(1228.9899) = %v, want 1229", got)
+	}
+	if got := snapshotRate(175.57); got != 176 {
+		t.Fatalf("snapshotRate(175.57) = %v, want 176", got)
+	}
+	if got := snapshotRate(0); got != 0 {
+		t.Fatalf("snapshotRate(0) = %v, want 0", got)
+	}
+	if !strings.Contains(benchScript, "Math.round(RATE)") {
+		t.Fatal("benchScript must round the arrival rate for k6")
 	}
 }
 

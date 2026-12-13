@@ -559,9 +559,9 @@ func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error
 	qualified := h > 0 && totalRate > 0
 
 	if totalRate > 0 {
-		lightRate := totalRate * q.Mix.Light
-		dbReadRate := totalRate * q.Mix.DBRead
-		dbWriteRate := totalRate * q.Mix.DBWrite
+		lightRate := math.Round(totalRate * q.Mix.Light)
+		dbReadRate := math.Round(totalRate * q.Mix.DBRead)
+		dbWriteRate := math.Round(totalRate * q.Mix.DBWrite)
 
 		lightRes := runQuickSnapshot(ctx, plan, base, "quick:light", "/hello", "GET", lightRate, info, 2, emit)
 		out = append(out, lightRes)

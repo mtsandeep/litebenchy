@@ -39,7 +39,7 @@ if (RATE > 0) {
   OPTS.scenarios = {
     snapshot: {
       executor: 'constant-arrival-rate',
-      rate: RATE,
+      rate: Math.round(RATE),
       timeUnit: '1s',
       duration: __ENV.DUR || '10s',
       preAllocatedVUs: Number(__ENV.PRE_VUS || 50),
@@ -260,10 +260,9 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 	return rep, nil
 }
 
-// runAuto doubles VU steps until the SLA breaks, then binary-refines the gap
-// between the last pass and the first confirmed fail. The first failed step is
-// kept in Samples; derive() ignores it when the confirmation passes at the same
-// VU count.
+// runAuto doubles VU steps until the SLA breaks, then steps up from the last
+// pass until the next step fails. The first failed step is kept in Samples;
+// derive() ignores it when the confirmation passes at the same VU count.
 func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Report, emit func(Event)) error {
 	auto := rep.Auto
 	run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: 1, SLAms: cfg.SLAms}
@@ -282,8 +281,28 @@ func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Re
 	started := time.Now()
 	budgetLeft := func() bool { return time.Since(started) < budget }
 
+	// A short settle between k6 runs lets the server drain before the next
+	// step, so a hot queue from the previous load does not skew the next read.
+	const settle = 2 * time.Second
+	firstRun := true
+	settleBeforeRun := func() error {
+		if firstRun {
+			firstRun = false
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(settle):
+			return nil
+		}
+	}
+
 	// runAt runs one VU step and reruns a failure up to auto.Confirm times.
 	runAt := func(vus int) (bool, error) {
+		if err := settleBeforeRun(); err != nil {
+			return false, err
+		}
 		emit(Event{Phase: "start", Rep: 1, Reps: 1, VUs: vus, Attempt: 1})
 		s, err := runStep(ctx, env, cfg, vus, 0, 1, 1)
 		if err != nil {
@@ -295,6 +314,9 @@ func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Re
 			return true, nil
 		}
 		for a := 2; a <= auto.Confirm+1; a++ {
+			if err := settleBeforeRun(); err != nil {
+				return false, err
+			}
 			emit(Event{Phase: "start", Rep: 1, Reps: 1, VUs: vus, Attempt: a})
 			c, err := runStep(ctx, env, cfg, vus, 0, 1, a)
 			if err != nil {
@@ -342,10 +364,11 @@ func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Re
 		vus = next
 	}
 
-	// Refine the gap between the last pass and the first confirmed fail.
+	// Step up from the last pass until the next step fails. This keeps the
+	// refinement monotonic: passes, then one fail, instead of jumping around
+	// above the break.
 	if lo > 0 && hi > lo {
-		res := autoResolution(lo, auto.Step)
-		for hi-lo > res {
+		for {
 			if ctx.Err() != nil {
 				auto.StoppedReason = "error"
 				return ctx.Err()
@@ -354,20 +377,21 @@ func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Re
 				auto.StoppedReason = "budget"
 				break
 			}
-			mid := lo + (hi-lo)/2
-			if mid <= lo || mid >= hi {
+			step := autoResolution(lo, auto.Step)
+			next := lo + step
+			if next >= hi {
 				break
 			}
-			pass, err := runAt(mid)
+			pass, err := runAt(next)
 			if err != nil {
 				auto.StoppedReason = "error"
 				return err
 			}
-			if pass {
-				lo = mid
-			} else {
-				hi = mid
+			if !pass {
+				hi = next
+				break
 			}
+			lo = next
 		}
 	}
 
@@ -393,8 +417,8 @@ func runAuto(ctx context.Context, env runEnv, cfg config.Config, rep *results.Re
 	return nil
 }
 
-// autoResolution is the refinement stop size: at most maxStep VUs, and at most
-// 10% of the last passing VU count.
+// autoResolution is the refinement step: at most maxStep VUs, and at most 10%
+// of the last passing VU count.
 func autoResolution(lo, maxStep int) int {
 	if lo < 1 {
 		return 1
@@ -423,6 +447,8 @@ func runSnapshot(ctx context.Context, env runEnv, cfg config.Config, run *result
 
 // runStep invokes k6 once and parses its summary export.
 func runStep(ctx context.Context, env runEnv, cfg config.Config, vus int, rate float64, rep, attempt int) (results.Sample, error) {
+	// k6's constant-arrival-rate executor takes an integer rate.
+	rate = snapshotRate(rate)
 	tag := fmt.Sprintf("r%d-v%d", rep, vus)
 	if rate > 0 {
 		tag = fmt.Sprintf("r%d-rate%g", rep, rate)
@@ -491,6 +517,14 @@ func runStep(ctx context.Context, env runEnv, cfg config.Config, vus int, rate f
 
 func passes(s results.Sample, slaMs int) bool {
 	return s.P95Ms <= float64(slaMs) && s.FailPct < 5 && s.Dropped == 0
+}
+
+// snapshotRate rounds an arrival rate to the integer k6 requires.
+func snapshotRate(rate float64) float64 {
+	if rate <= 0 {
+		return 0
+	}
+	return math.Round(rate)
 }
 
 // resolveK6 returns the k6 executable to use. An explicit path wins; otherwise

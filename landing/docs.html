@@ -270,7 +270,7 @@
     <h3>Litebenchy score</h3>
     <p>
       The one-click <b>Run litebenchy</b> flow deploys Go + SQLite once, doubles heavy VUs, confirms
-      a failing step, then binary-refines the gap until the break is tight (10-minute safety cap).
+      a failing step, then steps up from the last pass until the break is tight (10-minute safety cap).
       It then runs light and DB snapshots at the rates implied by a reference mix
       (70% light / 10% DB read / 10% DB write / 10% heavy, 5s think).
     </p>

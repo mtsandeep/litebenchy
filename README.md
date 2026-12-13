@@ -163,7 +163,7 @@ report: results/litebenchy-go-mysql-YYYYMMDD-HHMMSS.html
 | `--vus` | `10,25,50,100,200` | Comma-separated VU steps. |
 | `--duration` | `10s` | Duration of each VU step. |
 | `--reps` | `3` | Repetitions of the whole sweep. |
-| `--auto` | `false` | Auto VUs: double, confirm a failure, then binary-refine until the SLA breaks. |
+| `--auto` | `false` | Auto VUs: double, confirm a failure, then step up from the last pass until the SLA breaks. |
 | `--vu-start` | `1` | Auto mode: first VU step; VUs double from here. |
 | `--vu-step` | `25` | Auto mode: max refinement resolution (VUs). |
 | `--vu-max` | `2000` | Auto mode: hard VU ceiling (safety stop). |
@@ -244,7 +244,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 
 - **At-SLA RPS** — headline usable capacity: the best step still inside `p95 ≤ SLA`. If no step qualifies, the report shows the peak observed step and its p95, marked **over SLA**, instead of zero.
 - **Break point** - the first VU step above the highest passing step that leaves the SLA or shows failures. A transient dip at a lower VU count is ignored if a higher VU count recovers and passes; a clean run means the highest tested VU count passed. Shown as **none** when no step ever passed.
-- **Auto mode** - VUs double (`1,2,4,8…`) until a confirmed failure, then binary-refine the gap down to `min(--vu-step, 10% of the last pass)`. The break is the first confirmed failing step; the report shows the last pass and the break range.
+- **Auto mode** - VUs double (`1,2,4,8…`) until a confirmed failure, then step up from the last pass by `min(--vu-step, 10% of the last pass)` until the next step fails. The break is the first confirmed failing step; the report shows the last pass and the break range. A 2 s settle between runs lets the server drain.
 - **Per-rep best** — each rep's best step; the winning rep is highlighted (★).
 - **Elapsed** — wall-clock time for the plan; each per-cell report shows its warm-up plus measured run time.
 - **Charts** — RPS vs VUs and p95 vs VUs, one line per rep, best rep bold, SLA line dashed.
@@ -256,7 +256,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 
 **Run litebenchy** deploys Go + SQLite once and produces a single number, higher is better:
 
-- **Heavy auto run** — doubles VUs (`1,2,4,8…`), reruns a failing step once to confirm, then binary-refines the gap; stops at the confirmed break or the 10-minute safety cap.
+- **Heavy auto run** — doubles VUs (`1,2,4,8…`), reruns a failing step once to confirm, then steps up from the last pass until the next step fails; stops at the confirmed break or the 10-minute safety cap.
 - **Light and DB gates** — snapshots at the rates implied by a reference mix (70% light / 10% DB read / 10% DB write / 10% heavy, 5 s think). If a gate fails, the score is unqualified.
 - **Score** — estimated concurrent standard users: `heavy RPS × 5 / 0.10 = 50 × heavy RPS`. A box at 48 heavy req/s scores **2,400**.
 
