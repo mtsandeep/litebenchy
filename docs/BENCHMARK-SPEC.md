@@ -10,11 +10,11 @@ It ships three tables:
 
 - **Table A — stack floor:** Go, Rust, Node, Python, PHP each serving a tiny **`/hello`** workload (no DB). Answers "which stack should I pick, and what will it do on this box?"
 - **Table B — DB floor:** the **lightest stack** from Table A paired with **MySQL, Postgres, SQLite**. Answers "what does a point-read cost on this box?"
-- **Table C — heavy workload:** every stack serving **`/heavy`** (no DB), a fixed CPU + payload bundle. Answers "how much real work can this box do before it saturates?" Table C defaults to the **Heavy** profile (`1,2,4,8,16,32,64` VUs) because the ~50 ms workload breaks at low VU counts; the one-click run uses auto VUs instead. The Heavy profile is sized for a 1 vCPU box — on a large box, use the one-click run or a custom profile with higher VUs. The custom matrix can include **`/hello` and/or `/heavy`** per stack.
+- **Table C — heavy workload:** every stack serving **`/heavy`** (no DB), a fixed CPU + payload bundle. Answers "how much real work can this box do before it saturates?" Table C defaults to the **Heavy** profile (`1,2,4,8,16,32,64` VUs) because the ~50 ms workload breaks at low VU counts; the one-click run auto-scales instead (heavy VUs locally, arrival rate when uncapped). The Heavy profile is sized for a 1 vCPU box — on a large box, use the one-click run or a custom profile with higher VUs. The custom matrix can include **`/hello` and/or `/heavy`** per stack.
 
 Every fixture supports every DB, so **custom runs** (e.g. `php:mysql`) are one cell, not a new matrix.
 
-The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target` (default **1000 ms**) with <5% failures. The break point is the first failing VU step above the highest passing step; a lower transient dip is ignored if a higher VU step recovers. When no step meets the SLA, the report shows the peak observed step and its p95 as an over-SLA fallback instead of zero. We also report a real-world concurrent-user estimate; the one-click run adds a single **Litebenchy score**.
+The headline number is **At-SLA RPS**: the best throughput whose `p95 ≤ target` (default **1000 ms**) with <5% failures. The break point is the first failing VU or rate step above the highest passing step; a lower transient dip is ignored if a higher step recovers. When no step meets the SLA, the report shows the peak observed step and its p95 as an over-SLA fallback instead of zero. We also report a real-world concurrent-user estimate; the one-click run adds a single **Litebenchy score**.
 
 ## Baseline, not a leaderboard
 
@@ -240,6 +240,15 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
   (`--vu-max`); the latter two are safety stops, not capacity limits. If either
   is hit without a break, the run reports that instead of a break point. A
   **2 s settle** between k6 runs lets the server drain before the next read.
+- **Auto-rate mode** (`--auto-rate`) is the arrival-rate equivalent: it starts
+  at `--rate-start` (default 10 req/s), confirms a failure, then either doubles
+  and refines by `min(--rate-step, 10% of the last pass)` (default 50 req/s), or
+  with `--rate-linear` adds `--rate-step` each time for a bounded 10, 20, 30…
+  ramp and skips refinement. `--rate-step 0` also disables refinement. The VU
+  pool is sized from the rate and the SLA (`rate × SLA`, capped). If k6 cannot
+  drive the requested rate while the server is still inside the SLA and failure
+  limit, the step is treated as a **runner limit** rather than a server break:
+  the ramp stops and the report is marked runner-limited.
 - **Snapshot mode** (`--rate N`) uses k6's constant-arrival-rate executor at N
   req/s; a snapshot fails on p95, failure rate, or dropped iterations.
 
@@ -247,14 +256,31 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
 
 ## Litebenchy score (one-click run)
 
-`Run litebenchy` deploys **Go + SQLite** once, then:
+`Run litebenchy` deploys **Go + SQLite** once and offers two modes.
 
-1. Runs the **heavy auto sweep** (`/heavy`) — doubles VUs, confirms a failure,
-   then steps up from the last pass — to find the highest passing RPS `H`.
-2. Runs fixed-load **snapshots** at the rates implied by a reference mix:
+**Local (default).** Scored from the machine running litebenchy:
+
+1. Runs the **heavy auto-VU sweep** (`/heavy`) — doubles VUs, confirms a
+   failure, then steps up from the last pass — to find the highest passing
+   RPS `H`.
+2. Steps the light and DB gates from **10 to 50 rps in 10 rps increments**
+   (`--rate-linear`) and compares the passing capacity to a reference mix:
    - `R_total = H / f_heavy`
    - light = `R_total × f_light`, DB read = `R_total × f_db_read`, DB write = `R_total × f_db_write`.
-3. Reports one number, higher is better:
+   - A gate passes if it reaches 50 rps (or the mix-implied rate when that is
+     lower). A mix rate above 50 is marked capped and unverified, so a local run
+     does not blame the generator above its safe ceiling.
+
+**Uncapped.** Intended for a runner VPS near the target:
+
+1. The heavy phase uses the **auto-rate ramp** (`10, 20, 40…` req/s, then
+   `min(50, 10%)` refinement) instead of VUs.
+2. Each light/DB gate also ramps until the server breaks, and reports the
+   passing capacity against its mix-implied target.
+3. If k6 saturates before the server does, the phase is marked
+   **runner-limited** and the verdict is a lower bound, not a fail.
+
+Both modes report one number, higher is better:
 
 ```text
 Score = H × think_sec / f_heavy
@@ -265,12 +291,14 @@ Score = H × think_sec / f_heavy
 Defaults: **70% light / 10% DB read / 10% DB write / 10% heavy**, **5 s** think,
 **p95 ≤ 1000 ms**, failure < 5%. Each gate must pass; if any fails, the score is
 **unqualified** and the heavy result is an upper bound for that mix. If the heavy
-sweep stops at the time budget or VU ceiling without a break, the score is a
-**lower bound** instead.
+sweep stops at the time budget or ceiling without a break, the score is a
+**lower bound** instead. A runner-limited phase is also a lower bound.
 
 The score is an estimate of **concurrent standard users**, not a promise: it
 assumes heavy is the binding constraint and the reference mix/think time. The
-heavy RPS, gate results, and verdict are recorded in the heavy report.
+heavy RPS, gate results, and verdict are recorded in the heavy report and in a
+one-page **quick report** (`litebenchy-quick-*.html`) that links the individual
+phase reports.
 
 ---
 
@@ -280,10 +308,10 @@ Per run (and combined across cells):
 
 - **At-SLA RPS** (headline), **break point**, **peak RPS**, **elapsed time**
 - Per-rep best table, winning rep highlighted
-- RPS-vs-VUs and p95-vs-VUs charts
+- RPS-vs-load and p95-vs-load charts (VUs for a sweep, req/s for a ramp)
 - **Per-step sample response** (first successful request per step), capped by `--sample-limit` (default 16 KB, `0` = full; the one-click run uses 32 KB)
 - **Concurrent-user estimate** via Little's Law: `users ≈ RPS × (real think + service time)`
-- **Litebenchy score** (one-click run): heavy RPS, gate results, qualified/unqualified
+- **Litebenchy score** (one-click run): heavy RPS, gate results, local/uncapped, qualified/unqualified/runner-limited, plus a one-page `litebenchy-quick-*.html` summary that links the phase reports
 - Method, caveats, reproduce command
 - **Auth record** (mode + header/cookie names, values redacted)
 
@@ -310,11 +338,12 @@ Disk is **not** inferred from the web benchmark (per-request file reads hit page
 
 ## Caveats (print these next to the numbers)
 
-- VU sweeps are single-endpoint, closed-loop; the one-click light/DB gates are arrival-rate snapshots. RPS is throughput under the test's pacing, **not a user count**.
+- VU sweeps are single-endpoint, closed-loop; the one-click light/DB gates are 10→50 rps arrival-rate steps (local) or ramps to the break (uncapped). RPS is throughput under the test's pacing, **not a user count**.
 - Target hit **as deployed**; any reverse proxy/CDN/TLS in front is included.
 - Reads are **warm page cache**; SQLite is in-process, MySQL/Postgres are networked.
 - `/heavy` is a synthetic CPU + payload ceiling, not a model of a specific app; real handlers mix compute, I/O, DB, and caching.
 - Real pages fan out to many endpoints/assets and arrive in bursts — treat At-SLA RPS as a **capacity ceiling**.
+- The uncapped run is only as good as its generator. Run it near the target; a runner-limited verdict means k6, not the server, set the ceiling.
 
 ---
 
@@ -335,7 +364,8 @@ Disk is **not** inferred from the web benchmark (per-request file reads hit page
 | No-DB workload | `/hello` light bundle (JSON + Σi² + sha256 + reverse + numbers) |
 | Heavy workload | `/heavy` 256-round CPU chain + 16 KiB payload; Table C uses the Heavy profile |
 | Auto-VU mode | Double 1, 2, 4…, confirm a failure, step up from the last pass; 10-min budget / 2000 VU ceiling |
-| Litebenchy score | `50 × heavy RPS`, gated by light/DB snapshots at the implied rates |
+| Auto-rate mode | Double 10, 20, 40… req/s, confirm, refine by `min(50, 10%)`; `--rate-linear` steps 10, 20, 30…; runner-limited when k6 cannot drive the rate |
+| Litebenchy score | `50 × heavy RPS`; local gates step 10→50 rps, uncapped gates ramp to the break |
 | File read / disk in web test | No; `fio` separately |
 | Stacks | Go, Rust, Node, Python, PHP (runtime floors) |
 | DBs | MySQL, Postgres, SQLite |

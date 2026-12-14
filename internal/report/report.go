@@ -17,21 +17,24 @@ import (
 var tmplText string
 
 type repSummary struct {
-	Rep     int
-	AtSLA   float64
-	Break   int
-	Dips    []int
-	BestVUs int
-	BestRPS float64
-	BestP95 float64
-	OverSLA bool
-	Best    bool
+	Rep       int
+	AtSLA     float64
+	Break     int
+	BreakRate float64
+	Dips      []int
+	BestVUs   int
+	BestLoad  string
+	BestRPS   float64
+	BestP95   float64
+	OverSLA   bool
+	Best      bool
 }
 
 type viewModel struct {
 	Rep         results.Report
 	AtSLA       float64
 	Break       int
+	BreakRate   float64
 	Dips        []int
 	MaxRPS      float64
 	BestRep     int
@@ -39,6 +42,7 @@ type viewModel struct {
 	BestVUs     int
 	OverSLA     bool
 	LowestVU    int
+	LowestLoad  string
 	ObservedVUs int
 	ObservedRPS float64
 	ObservedP95 float64
@@ -94,11 +98,19 @@ func Write(outDir string, rep results.Report) (string, error) {
 	var maxRPS float64
 	bestRep, bestRepRPS := 0, -1.0
 	summaries := make([]repSummary, 0, len(rep.Runs))
+	breakRate := 0.0
+	lowestRate := 0.0
 	for _, run := range rep.Runs {
 		for _, s := range run.Samples {
 			if s.RPS > maxRPS {
 				maxRPS = s.RPS
 			}
+			if s.Rate > 0 && (lowestRate == 0 || s.Rate < lowestRate) {
+				lowestRate = s.Rate
+			}
+		}
+		if run.BreakRate > 0 && (breakRate == 0 || run.BreakRate < breakRate) {
+			breakRate = run.BreakRate
 		}
 		runPassed := run.PassedSLA(rep.SLAms)
 		if runPassed && run.AtSLARPS > bestRepRPS {
@@ -112,9 +124,18 @@ func Write(outDir string, rep results.Report) (string, error) {
 			// Keep the peak step visible when the rep never met the SLA.
 			bv, brps, bp95, _ = results.BestObserved(run.Samples)
 		}
+		bestLoad := fmt.Sprintf("%d VUs", bv)
+		if bv == 0 {
+			for _, s := range run.Samples {
+				if s.RPS == brps && s.Rate > 0 {
+					bestLoad = s.LoadLabel()
+					break
+				}
+			}
+		}
 		summaries = append(summaries, repSummary{
-			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs, Dips: run.Dips,
-			BestVUs: bv, BestRPS: brps, BestP95: bp95, OverSLA: !runPassed,
+			Rep: run.Rep, AtSLA: run.AtSLARPS, Break: run.BreakVUs, BreakRate: run.BreakRate, Dips: run.Dips,
+			BestVUs: bv, BestLoad: bestLoad, BestRPS: brps, BestP95: bp95, OverSLA: !runPassed,
 		})
 	}
 	for i := range summaries {
@@ -143,9 +164,9 @@ func Write(outDir string, rep results.Report) (string, error) {
 	defer f.Close()
 
 	vm := viewModel{
-		Rep: rep, AtSLA: at, Break: br, Dips: rep.DipVUs(), MaxRPS: maxRPS,
+		Rep: rep, AtSLA: at, Break: br, BreakRate: breakRate, Dips: rep.DipVUs(), MaxRPS: maxRPS,
 		BestRep: bestRep, BestRepRPS: bestRepRPS, BestVUs: bestVUs, Reps: summaries,
-		OverSLA: !passed, LowestVU: rep.LowestVU(),
+		OverSLA: !passed, LowestVU: rep.LowestVU(), LowestLoad: lowestLoad(rep, lowestRate),
 		ObservedVUs: obsVUs, ObservedRPS: obsRPS, ObservedP95: obsP95,
 		JSON:      template.JS(jb),
 		RealThink: rep.RealThinkSec, EstUsers: estUsers, EstLatency: estLat, EstVus: estVus,
@@ -161,4 +182,15 @@ func sanitize(s string) string {
 		return "target"
 	}
 	return strings.NewReplacer(":", "-", "/", "-", " ", "-", "\\", "-").Replace(s)
+}
+
+// lowestLoad labels the smallest tested control setting for the report.
+func lowestLoad(rep results.Report, lowestRate float64) string {
+	if rep.Auto != nil && rep.Auto.Unit == "rps" && lowestRate > 0 {
+		return fmt.Sprintf("%.0f rps", lowestRate)
+	}
+	if v := rep.LowestVU(); v > 0 {
+		return fmt.Sprintf("%d VUs", v)
+	}
+	return "—"
 }

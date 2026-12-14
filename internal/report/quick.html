@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litebenchy — score</title>
+<style>
+  :root{
+    --bg:#12100e; --panel:#1a1511; --ink:#f8f2e7; --muted:#b9ad9c; --faint:#8b8071;
+    --line:#2a2620; --copper:#e0602f; --good:#6fcf97; --bad:#e06a4f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  main{max-width:1100px;margin:0 auto;padding:40px 24px 64px}
+  header{border-bottom:1px solid var(--copper);padding-bottom:20px;margin-bottom:24px}
+  .brand{color:var(--copper);font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:12px}
+  h1{font-size:30px;line-height:1.1;margin:10px 0 8px;font-weight:650;letter-spacing:-.02em}
+  h2{font-size:18px;margin:28px 0 10px;font-weight:600}
+  .meta{color:var(--muted);font-size:13px}
+  .hero{background:linear-gradient(135deg,rgba(224,96,47,.12),transparent 60%),var(--panel);border:1px solid var(--line);border-top:2px solid var(--copper);border-radius:14px;padding:22px 24px;margin-bottom:24px}
+  .hero .num{font-size:56px;line-height:1;font-weight:700;letter-spacing:-.03em}
+  .hero .sub{color:var(--muted);margin-top:6px}
+  .badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;border:1px solid var(--line);margin-left:8px;vertical-align:middle}
+  .good{color:var(--good);border-color:#2e5a3e}
+  .bad{color:var(--bad);border-color:#5a2e2e}
+  .warn{color:var(--bad);font-size:13px;margin-top:10px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;overflow:auto}
+  table{border-collapse:collapse;width:100%;min-width:760px}
+  th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);text-align:left;padding:12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  .num{font-variant-numeric:tabular-nums}
+  .small{color:var(--muted);font-size:12px}
+  a{color:var(--copper);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .note{color:var(--muted);font-size:12px;line-height:1.6;margin-top:18px;max-width:900px}
+  .note b{color:var(--ink)}
+  footer{margin-top:36px;border-top:1px solid var(--line);padding-top:14px;color:var(--faint);font-size:12px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">litebenchy</div>
+    <h1>Litebenchy score: {{.Score.Value}}
+      <span class="badge {{if .Score.Qualified}}good{{else}}bad{{end}}">{{if .Score.RunnerLimited}}runner-limited{{else if .Score.Qualified}}qualified{{else}}unqualified{{end}}</span>
+      <span class="badge">{{if .Score.Uncapped}}uncapped{{else}}local{{end}}</span>
+    </h1>
+    <div class="meta">Generated {{.GeneratedAt}} · heavy {{f1 .Score.HeavyRPS}} rps{{if .Score.HeavyVUs}} · {{.Score.HeavyVUs}} VUs{{end}} · mix {{pct .Score.Mix.Light}}/{{pct .Score.Mix.DBRead}}/{{pct .Score.Mix.DBWrite}}/{{pct .Score.Mix.Heavy}} · {{.Score.ThinkSec}}s think · total {{dur .TotalElapsed}}</div>
+  </header>
+
+  <div class="hero">
+    <div class="num">{{.Score.Value}}</div>
+    <div class="sub">estimated concurrent standard users at p95 ≤ 1000 ms</div>
+    {{if and .LowerBound (not .Score.RunnerLimited)}}<div class="warn">No confirmed break ({{.Score.HeavyStopped}}) — score is a lower bound.</div>{{end}}
+    {{if .Score.RunnerLimited}}<div class="warn">Runner-limited: k6 could not drive the requested rate, so capacity is a lower bound. Re-run from a faster or closer machine.</div>{{end}}
+    {{if .Score.GatesCapped}}<div class="warn">Local gates ramp to 50 rps; the full-mix rate above that was not verified from this generator.</div>{{end}}
+    {{if and (not .Score.Qualified) (not .Score.RunnerLimited)}}<div class="warn">Unqualified: a standard-load gate failed — heavy score is an upper bound for this mix.</div>{{end}}
+  </div>
+
+  <h2>Gates</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Gate</th><th>Rate</th><th>Full mix</th><th>Achieved</th><th>p95</th><th>Fail</th><th>Dropped</th><th>Result</th></tr></thead>
+      <tbody>
+      {{range .Score.Gates}}
+        <tr>
+          <td>{{.Name}}</td>
+          <td class="num">{{f1 .RPS}} <span class="small">rps</span></td>
+          <td class="num">{{if or .Capped (ne .TargetRPS .RPS)}}{{f1 .TargetRPS}} <span class="small">rps</span>{{else}}—{{end}}</td>
+          <td class="num">{{f1 .AchievedRPS}} <span class="small">rps</span></td>
+          <td class="num">{{f1 .P95Ms}} <span class="small">ms</span></td>
+          <td class="num">{{f1 .FailPct}}%</td>
+          <td class="num">{{.Dropped}}</td>
+          <td>{{if .RunnerLimited}}<span class="bad">LIMIT</span>{{else if .Pass}}<span class="good">PASS</span>{{else}}<span class="bad">FAIL</span>{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Phases</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Phase</th><th>Result</th><th>Rate</th><th>Elapsed</th><th>Report</th></tr></thead>
+      <tbody>
+      {{range .Entries}}
+        <tr>
+          <td>{{.Cell}}</td>
+          <td>
+            {{if .Err}}<span class="bad">failed: {{.Err}}</span>
+            {{else if .Gate}}{{if .RunnerLimited}}<span class="warn">LIMIT</span>{{else if .Pass}}<span class="good">PASS</span>{{else}}<span class="bad">FAIL</span>{{end}}
+            {{else}}{{if .BreakVUs}}break {{.BreakVUs}} VUs{{else if .BreakRate}}break {{f0 .BreakRate}} rps{{else if eq .AutoStop "runner"}}<span class="bad">runner-limited</span>{{else if eq .AutoStop "budget"}}budget (lower bound){{else if eq .AutoStop "max"}}ceiling (lower bound){{else}}no break{{end}}{{end}}
+          </td>
+          <td class="num">{{if .Gate}}{{f1 .Rate}} → {{f1 .AchievedRPS}}{{else}}{{f1 .AchievedRPS}}{{end}} <span class="small">rps</span></td>
+          <td class="num">{{if .Elapsed}}{{dur .Elapsed}}{{else}}—{{end}}</td>
+          <td>{{if .ReportLink}}<a href="{{.ReportLink}}">open</a>{{else}}—{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="note">
+    <b>Score</b> = heavy RPS × 5 / 0.10 = 50 × heavy RPS. It estimates concurrent standard
+    users at p95 ≤ 1000 ms under a 70% light / 10% DB read / 10% DB write / 10% heavy mix with
+    5 s think. A <b>local</b> run steps the light and DB gates from 10 to 50 rps in 10 rps steps;
+    when the mix-implied rate is higher, the gate is marked capped and the full-mix rate is
+    unverified. An <b>uncapped</b> run keeps ramping every phase until the server breaks and
+    reports the passing capacity against the same mix targets; run it from a machine near the
+    target. If k6 saturates before the server does, the phase is marked runner-limited and the
+    score is treated as a lower bound. Open a phase report for charts, per-step samples,
+    methodology, and caveats.
+  </p>
+
+  <footer>litebenchy · one-click summary · phase reports remain in the same folder.</footer>
+</main>
+</body>
+</html>

@@ -142,18 +142,22 @@
     <div><span>Reps</span> <b>{{.Rep.Reps}}</b></div>
     <div><span>Run time</span> <b>{{secs .Rep.ElapsedSec}}</b></div>
     {{if .Rep.Runtime}}<div><span>Runtime</span> <b>{{.Rep.Runtime.Summary}}</b></div>{{end}}
+    {{if .Rep.Auto}}
+    <div><span>Auto ramp</span> <b>{{if .Rep.Auto.Linear}}{{.Rep.Auto.Start}}→{{.Rep.Auto.Max}} {{if eq .Rep.Auto.Unit "rps"}}rps{{else}}VUs{{end}}{{if .Rep.Auto.Step}} (+{{.Rep.Auto.Step}}){{end}}{{else}}{{.Rep.Auto.Start}} {{if eq .Rep.Auto.Unit "rps"}}rps{{else}}VUs{{end}} ×2{{if .Rep.Auto.Step}} · step ≤ {{.Rep.Auto.Step}}{{end}} · max {{.Rep.Auto.Max}}{{end}}</b></div>
+    {{else if .Rep.VUs}}
     <div><span>VU steps</span> <b>{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}</b></div>
+    {{end}}
   </div>
 
   {{if .Rep.Score}}
   <section class="note" style="border-left-color:var(--good);">
     <h2>Litebenchy score: {{.Rep.Score.Value}}
-      <span class="badge">{{if .Rep.Score.Qualified}}qualified{{else}}unqualified{{end}}</span>
+      <span class="badge">{{if .Rep.Score.RunnerLimited}}runner-limited{{else if .Rep.Score.Qualified}}qualified{{else}}unqualified{{end}}</span>
     </h2>
     <p>≈ <b>{{.Rep.Score.Value}}</b> concurrent standard users · heavy <b>{{f1 .Rep.Score.HeavyRPS}} rps</b>
-      ({{.Rep.Score.HeavyVUs}} VUs) · mix {{pct .Rep.Score.Mix.Light}}/{{pct .Rep.Score.Mix.DBRead}}/{{pct .Rep.Score.Mix.DBWrite}}/{{pct .Rep.Score.Mix.Heavy}} · {{.Rep.Score.ThinkSec}}s think.</p>
+      {{if .Rep.Score.HeavyVUs}}({{.Rep.Score.HeavyVUs}} VUs){{end}} · mix {{pct .Rep.Score.Mix.Light}}/{{pct .Rep.Score.Mix.DBRead}}/{{pct .Rep.Score.Mix.DBWrite}}/{{pct .Rep.Score.Mix.Heavy}} · {{.Rep.Score.ThinkSec}}s think.</p>
     <table>
-      <thead><tr><th>Gate</th><th>Target</th><th>Achieved</th><th>p95</th><th>Fail</th><th>Dropped</th><th>Result</th></tr></thead>
+      <thead><tr><th>Gate</th><th>Rate</th><th>Achieved</th><th>p95</th><th>Fail</th><th>Dropped</th><th>Result</th></tr></thead>
       <tbody>
       {{range .Rep.Score.Gates}}
         <tr>
@@ -163,12 +167,13 @@
           <td>{{f1 .P95Ms}} ms</td>
           <td>{{f1 .FailPct}}%</td>
           <td>{{.Dropped}}</td>
-          <td>{{if .Pass}}<span class="ok">PASS</span>{{else}}<span class="fail-bad">FAIL</span>{{end}}</td>
+          <td>{{if .RunnerLimited}}<span class="fail-bad">LIMIT</span>{{else if .Pass}}<span class="ok">PASS</span>{{else}}<span class="fail-bad">FAIL</span>{{end}}</td>
         </tr>
       {{end}}
       </tbody>
     </table>
-    {{if not .Rep.Score.Qualified}}<p><b>Unqualified:</b> a standard-load gate failed, so the heavy score is an upper bound for this mix.</p>{{end}}
+    {{if .Rep.Score.RunnerLimited}}<p><b>Runner-limited:</b> k6 could not drive the requested rate before the server broke, so capacity is a lower bound. Re-run from a faster or closer machine.</p>{{end}}
+    {{if and (not .Rep.Score.Qualified) (not .Rep.Score.RunnerLimited)}}<p><b>Unqualified:</b> a standard-load gate failed, so the heavy score is an upper bound for this mix.</p>{{end}}
     {{if and .Rep.Score.HeavyStopped (ne .Rep.Score.HeavyStopped "break")}}<p><b>No confirmed break</b> ({{.Rep.Score.HeavyStopped}}) — the score is a lower bound.</p>{{end}}
   </section>
   {{end}}
@@ -180,19 +185,19 @@
         <span class="pill">p95 ≤ {{.Rep.SLAms}} ms</span>
       </div>
       <div class="lead-value">{{if .OverSLA}}<span class="num">—</span>{{else}}<span class="num">{{f2 .AtSLA}}</span><span class="unit">rps</span>{{end}}</div>
-      <div class="lead-meta">{{if .OverSLA}}no step met the SLA · peak {{f2 .ObservedRPS}} rps @ {{.ObservedVUs}} VUs (p95 {{f1 .ObservedP95}} ms){{else}}median of {{.Rep.Reps}} reps · {{if .BestVUs}}{{.BestVUs}} VUs held{{else}}no step held{{end}}{{end}}</div>
+      <div class="lead-meta">{{if .OverSLA}}no step met the SLA · peak {{f2 .ObservedRPS}} rps @ {{if .ObservedVUs}}{{.ObservedVUs}} VUs{{else if eq .Rep.Mode "snapshot"}}{{f1 .Rep.Rate}} req/s{{else}}rate ramp{{end}} (p95 {{f1 .ObservedP95}} ms){{else}}median of {{.Rep.Reps}} reps · {{if .BestVUs}}{{.BestVUs}} VUs held{{else if .Rep.Auto}}{{f1 .Rep.Auto.LastPassRate}} rps held{{else}}no step held{{end}}{{end}}</div>
       <div class="lead-note">{{if .OverSLA}}Every tested step missed the SLA. The peak observed step is shown below; treat it as an upper bound, not usable capacity.{{else}}The highest step that still meets the SLA. This is the number to quote as usable capacity.{{end}}</div>
     </div>
     <div class="rail">
-      <div class="stat {{if or .OverSLA (ne .Break 0)}}warn{{else}}good{{end}}">
+      <div class="stat {{if or .OverSLA (ne .Break 0) .BreakRate}}warn{{else}}good{{end}}">
         <span class="k">Break point</span>
-        <span class="v">{{if .OverSLA}}none <small>over SLA</small>{{else if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
-        <span class="s">{{if .OverSLA}}lowest step ({{.LowestVU}} VUs) was already over SLA{{else}}first step off-SLA / failing{{if .Dips}} · dip at {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs ignored{{end}}{{end}}</span>
+        <span class="v">{{if .OverSLA}}none <small>over SLA</small>{{else if .BreakRate}}{{f1 .BreakRate}} <small>rps</small>{{else if eq .Break 0}}clean{{else}}{{.Break}} <small>VUs</small>{{end}}</span>
+        <span class="s">{{if .OverSLA}}{{if eq .Rep.Mode "snapshot"}}the snapshot was over SLA{{else}}{{.LowestLoad}} was already over SLA{{end}}{{else if .BreakRate}}first rate off-SLA / failing{{else}}first step off-SLA / failing{{if .Dips}} · dip at {{range $i, $v := .Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs ignored{{end}}{{end}}</span>
       </div>
       <div class="stat">
         <span class="k">Peak RPS</span>
         <span class="v">{{f2 .MaxRPS}}</span>
-        <span class="s">{{.ObservedVUs}} VUs · p95 {{f1 .ObservedP95}} ms</span>
+        <span class="s">{{if .ObservedVUs}}{{.ObservedVUs}} VUs{{else if eq .Rep.Mode "snapshot"}}{{f1 .Rep.Rate}} req/s{{else}}rate ramp{{end}} · p95 {{f1 .ObservedP95}} ms</span>
       </div>
       <div class="stat {{if .OverSLA}}warn{{else}}good{{end}}">
         <span class="k">Best rep</span>
@@ -215,8 +220,8 @@
 
   <div class="note">
     <h2>What this means (read before quoting the number)</h2>
-    <p>This is a <b>single-endpoint, closed-loop</b> test: each VU sends one request to the target URL <b>as-is</b>, waits for the response, then sleeps <b>{{.Rep.ThinkSec}}s</b>. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".</p>
-    <p>{{if .Rep.Score}}Heavy-only: {{end}}Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code>{{if .EstUsers}} — for this run that's <b>≈ {{.EstUsers}} users</b> at a {{.RealThink}}s think time (service ~{{f1 .EstLatency}}ms), versus the {{.EstVus}} VUs tested{{end}}. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
+    <p>{{if or (eq .Rep.Mode "auto-rate") (eq .Rep.Mode "snapshot")}}This is a <b>single-endpoint, open-loop</b> test: k6 schedules a target arrival rate for each step and measures the server's response, with no per-VU think time. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".{{else}}This is a <b>single-endpoint, closed-loop</b> test: each VU sends one request to the target URL <b>as-is</b>, waits for the response, then sleeps <b>{{.Rep.ThinkSec}}s</b>. Any reverse proxy, CDN, or TLS terminator in front of the URL is included in these numbers — the runner does not add or assume one. The RPS above is the server's throughput under that pattern — <b>not a user count</b> and not "requests per visitor".{{end}}</p>
+    <p>{{if .Rep.Score}}Heavy-only: {{end}}Max concurrent users ≈ <code>RPS × (real think time + avg response time)</code>{{if .EstUsers}} — for this run that's <b>≈ {{.EstUsers}} users</b> at a {{.RealThink}}s think time (service ~{{f1 .EstLatency}}ms){{if .EstVus}}, versus the {{.EstVus}} VUs tested{{end}}{{end}}. That conversion only holds if real traffic hits the same endpoint with the same latency; real pages fan out to many endpoints/assets and arrive in bursts, so treat the RPS as a <b>capacity ceiling</b>, not a promise of X users.</p>
   </div>
 
   {{if ne .Rep.Mode "snapshot"}}
@@ -224,8 +229,8 @@
     <h2>Throughput &amp; latency</h2>
     <div class="legend"><span><i style="background:var(--good)"></i>best rep</span><span><i style="background:var(--blue)"></i>other reps</span><span><i style="background:var(--warn)"></i>SLA</span></div>
     <div class="charts">
-      <div class="chart"><h3>Requests / sec vs VUs</h3><canvas id="rpsChart"></canvas></div>
-      <div class="chart"><h3>p95 latency (ms) vs VUs</h3><canvas id="p95Chart"></canvas></div>
+      <div class="chart"><h3>Requests / sec vs load</h3><canvas id="rpsChart"></canvas></div>
+      <div class="chart"><h3>p95 latency (ms) vs load</h3><canvas id="p95Chart"></canvas></div>
     </div>
   </section>
   {{end}}
@@ -234,14 +239,14 @@
   <section>
     <h2>Per-rep best</h2>
     <table>
-      <thead><tr><th>Rep</th><th>At-SLA RPS</th><th>Break</th><th>Best VUs</th><th>Best RPS</th><th>p95 @ best</th></tr></thead>
+      <thead><tr><th>Rep</th><th>At-SLA RPS</th><th>Break</th><th>Best load</th><th>Best RPS</th><th>p95 @ best</th></tr></thead>
       <tbody>
         {{range .Reps}}
         <tr class="{{if .Best}}best{{end}}">
           <td>{{if .Best}}<span class="star">★</span> {{end}}{{.Rep}}</td>
           <td>{{if .OverSLA}}<span class="small">—</span>{{else}}{{f2 .AtSLA}}{{end}}</td>
-          <td>{{if .OverSLA}}<span class="warn">none</span>{{else if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}{{if .Dips}} <span title="transient dip at a lower VU step">*</span>{{end}}</td>
-          <td>{{.BestVUs}}</td>
+          <td>{{if .OverSLA}}<span class="warn">none</span>{{else if .BreakRate}}<span class="warn">{{f1 .BreakRate}} rps</span>{{else if eq .Break 0}}<span class="ok">clean</span>{{else}}<span class="warn">{{.Break}} VUs</span>{{end}}{{if .Dips}} <span title="transient dip at a lower VU step">*</span>{{end}}</td>
+          <td>{{.BestLoad}}</td>
           <td>{{f2 .BestRPS}}</td>
           <td>{{if .OverSLA}}<span class="warn">{{f1 .BestP95}}</span>{{else}}{{f1 .BestP95}}{{end}}</td>
         </tr>
@@ -257,19 +262,19 @@
     <h2>Details</h2>
     {{range $ri, $run := .Rep.Runs}}
     <details {{if eq $run.Rep $.BestRep}}open{{end}}>
-      <summary>Rep {{$run.Rep}} · {{if $run.PassedSLA $.Rep.SLAms}}at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{end}}{{else}}no step met SLA{{end}}{{if $run.Dips}} · dip at {{range $i, $v := $run.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
+      <summary>Rep {{$run.Rep}} · {{if $run.PassedSLA $.Rep.SLAms}}at-SLA {{f2 $run.AtSLARPS}} rps{{if ne $run.BreakVUs 0}} · breaks at {{$run.BreakVUs}} VUs{{else if $run.BreakRate}} · breaks at {{f1 $run.BreakRate}} rps{{end}}{{else}}no step met SLA{{end}}{{if $run.Dips}} · dip at {{range $i, $v := $run.Dips}}{{if $i}}, {{end}}{{$v}}{{end}} VUs{{end}}{{if eq $run.Rep $.BestRep}} · <span class="star">★ best</span>{{end}}</summary>
       {{$rep := $run.Rep}}
       <table>
-        <thead><tr><th>VUs</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
+        <thead><tr><th>Load</th><th>Reqs</th><th>RPS</th><th>med ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th><th>fail %</th><th style="text-align:right">Sample</th></tr></thead>
         <tbody>
-          {{range $run.Samples}}{{$vus := .VUs}}
+          {{range $i, $s := $run.Samples}}
           <tr>
-            <td>{{.VUs}}</td><td>{{.Reqs}}</td><td>{{f2 .RPS}}</td>
+            <td>{{.LoadLabel}}</td><td>{{.Reqs}}</td><td>{{f2 .RPS}}</td>
             <td>{{f1 .MedMs}}</td><td>{{f1 .P95Ms}}</td><td>{{f1 .P99Ms}}</td><td>{{f1 .MaxMs}}</td>
             <td class="{{if ge .FailPct 5.0}}fail-bad{{else if gt .FailPct 0.0}}fail-warn{{else}}ok{{end}}">{{f2 .FailPct}}</td>
             <td style="text-align:right">
               {{with .Resp}}
-              <button class="icon-btn" onclick="openModal('sample-{{$rep}}-{{$vus}}')" title="View sample response" aria-label="View sample response">
+              <button class="icon-btn" onclick="openModal('sample-{{$rep}}-{{$i}}')" title="View sample response" aria-label="View sample response">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               </button>
               {{else}}—{{end}}
@@ -282,13 +287,13 @@
     {{end}}
   </section>
 
-  {{range .Rep.Runs}}{{$rep := .Rep}}{{range .Samples}}{{$vus := .VUs}}{{with .Resp}}
-  <div class="modal" id="sample-{{$rep}}-{{$vus}}">
-    <div class="modal-backdrop" onclick="closeModal('sample-{{$rep}}-{{$vus}}')"></div>
+  {{range .Rep.Runs}}{{$rep := .Rep}}{{range $i, $s := .Samples}}{{with .Resp}}
+  <div class="modal" id="sample-{{$rep}}-{{$i}}">
+    <div class="modal-backdrop" onclick="closeModal('sample-{{$rep}}-{{$i}}')"></div>
     <div class="modal-box">
       <div class="modal-head">
-        <strong>Rep {{$rep}} · {{$vus}} VUs · {{.Status}} · {{.ContentType}} · {{if .Truncated}}{{len .Body}} of {{.Bytes}} bytes{{else}}{{.Bytes}} bytes{{end}}</strong>
-        <button class="icon-btn" onclick="closeModal('sample-{{$rep}}-{{$vus}}')" aria-label="Close">✕ close</button>
+        <strong>Rep {{$rep}} · {{$s.LoadLabel}} · {{.Status}} · {{.ContentType}} · {{if .Truncated}}{{len .Body}} of {{.Bytes}} bytes{{else}}{{.Bytes}} bytes{{end}}</strong>
+        <button class="icon-btn" onclick="closeModal('sample-{{$rep}}-{{$i}}')" aria-label="Close">✕ close</button>
       </div>
       <div class="modal-body"><pre>{{.Body}}</pre></div>
     </div>
@@ -312,10 +317,10 @@
     <div class="panel">
       <h3>Method</h3>
       <ul>
-        <li><b>Closed-loop</b>: each VU sends one request, waits, then sleeps <b>{{.Rep.ThinkSec}}s</b>.</li>
+        <li><b>{{if or (eq .Rep.Mode "auto-rate") (eq .Rep.Mode "snapshot")}}Arrival-rate{{else}}Closed-loop{{end}}</b>: {{if or (eq .Rep.Mode "auto-rate") (eq .Rep.Mode "snapshot")}}k6 schedules a target request rate per step; the server is measured at that rate, not at a fixed VU count.{{else}}each VU sends one request, waits, then sleeps <b>{{.Rep.ThinkSec}}s</b>.{{end}}</li>
         <li><b>Single endpoint</b>, cache-busted per request (<code>?_t=…</code> + <code>Cache-Control: no-cache</code>).</li>
         <li><b>As deployed</b> — the target URL is hit as-is; any reverse proxy, CDN, or TLS terminator in front is part of the measurement.</li>
-        <li><b>Stepped VUs</b>: [{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}], <b>{{.Rep.Duration}}</b>/step, <b>{{.Rep.Reps}}</b> reps.</li>
+        <li><b>{{if or (eq .Rep.Mode "auto-rate") (eq .Rep.Mode "snapshot")}}Arrival rate{{else}}Stepped VUs{{end}}</b>: {{if .Rep.Auto}}{{if .Rep.Auto.Linear}}{{.Rep.Auto.Start}}→{{.Rep.Auto.Max}} {{if eq .Rep.Auto.Unit "rps"}}rps{{else}}VUs{{end}}, step {{.Rep.Auto.Step}}{{else if eq .Rep.Auto.Unit "rps"}}{{.Rep.Auto.Start}} rps ×2{{if .Rep.Auto.Step}}, step ≤ {{.Rep.Auto.Step}} rps{{end}}{{else}}{{.Rep.Auto.Start}} VUs ×2, step ≤ {{.Rep.Auto.Step}} VUs{{end}}{{else if eq .Rep.Mode "snapshot"}}{{f1 .Rep.Rate}} req/s{{else}}[{{range $i, $v := .Rep.VUs}}{{if $i}}, {{end}}{{$v}}{{end}}]{{end}}, <b>{{.Rep.Duration}}</b>/step, <b>{{.Rep.Reps}}</b> reps.</li>
         <li><b>At-SLA</b> = best step whose p95 ≤ {{.Rep.SLAms}}ms and fail &lt; 5%. If no step qualifies, the page shows the peak observed step and its p95 instead, marked over SLA.</li>
       </ul>
     </div>
@@ -339,14 +344,20 @@
         <li><b>med / p95 / p99</b> — full request→response latency percentiles.</li>
         <li><b>fail %</b> — HTTP non-2xx/3xx rate.</li>
         <li><b>At-SLA RPS</b> — the headline "usable capacity": the highest step still inside p95 ≤ {{.Rep.SLAms}}ms, or the peak observed step when nothing qualifies.</li>
-        <li><b>Break</b> - the first VU step above the highest passing step that leaves the SLA or shows failures (headroom). A transient dip at a lower VU count is ignored if a higher VU count recovers and passes. Shown as <b>none</b> when no step ever passed.</li>
+        <li><b>Break</b> - the first VU (or req/s) step above the highest passing step that leaves the SLA or shows failures (headroom). A transient dip at a lower load is ignored if a higher load recovers and passes. Shown as <b>none</b> when no step ever passed.</li>
       </ul>
     </div>
   </section>
 
   <section>
     <h2>Reproduce</h2>
+    {{if eq .Rep.Mode "snapshot"}}
+    <pre>litebenchy --url "{{.Rep.Target}}" --cell "{{.Rep.Cell}}" --method {{.Rep.Method}} --sla {{.Rep.SLAms}} --think {{.Rep.ThinkSec}} --real-think {{.RealThink}} --sample-limit {{.Rep.SampleLimit}} --rate {{f1 .Rep.Rate}} --duration {{.Rep.Duration}}</pre>
+    {{else if eq .Rep.Mode "auto-rate"}}
+    <pre>litebenchy --url "{{.Rep.Target}}" --cell "{{.Rep.Cell}}" --method {{.Rep.Method}} --sla {{.Rep.SLAms}} --think {{.Rep.ThinkSec}} --real-think {{.RealThink}} --sample-limit {{.Rep.SampleLimit}} --auto-rate{{if .Rep.Auto.Linear}} --rate-linear{{end}} --rate-start {{.Rep.Auto.Start}} --rate-step {{.Rep.Auto.Step}} --rate-max {{.Rep.Auto.Max}} --duration {{.Rep.Duration}}</pre>
+    {{else}}
     <pre>litebenchy --url "{{.Rep.Target}}" --cell "{{.Rep.Cell}}" --method {{.Rep.Method}} --sla {{.Rep.SLAms}} --think {{.Rep.ThinkSec}} --real-think {{.RealThink}} --sample-limit {{.Rep.SampleLimit}} --vus "{{range $i, $v := .Rep.VUs}}{{if $i}},{{end}}{{$v}}{{end}}" --duration {{.Rep.Duration}} --reps {{.Rep.Reps}}</pre>
+    {{end}}
   </section>
 
   <footer>
@@ -373,7 +384,7 @@ function draw(id, metric, withSla) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  const vus = [...new Set(REPORT.runs.flatMap(r => r.samples.map(s => s.vus)))].sort((a, b) => a - b);
+  const vus = [...new Set(REPORT.runs.flatMap(r => r.samples.map(s => s.vus || s.rate)))].sort((a, b) => a - b);
   let maxY = 0;
   REPORT.runs.forEach(r => r.samples.forEach(s => { maxY = Math.max(maxY, s[metric]); }));
   if (withSla) maxY = Math.max(maxY, SLA * 1.2);
@@ -408,13 +419,13 @@ function draw(id, metric, withSla) {
     ctx.globalAlpha = isBest ? 1 : 0.55;
     ctx.beginPath();
     r.samples.forEach((s, i) => {
-      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      const x = xFor(vus.indexOf(s.vus || s.rate)), y = yFor(s[metric]);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.stroke();
     ctx.globalAlpha = 1;
     r.samples.forEach(s => {
-      const x = xFor(vus.indexOf(s.vus)), y = yFor(s[metric]);
+      const x = xFor(vus.indexOf(s.vus || s.rate)), y = yFor(s[metric]);
       ctx.fillStyle = isBest ? '#6fcf97' : '#7fb2e5';
       ctx.beginPath(); ctx.arc(x, y, isBest ? 3 : 2, 0, Math.PI * 2); ctx.fill();
     });

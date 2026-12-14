@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"litebenchy/internal/litebin"
+	"litebenchy/internal/results"
 	"litebenchy/internal/suite"
 )
 
@@ -101,6 +102,37 @@ func TestFetchRuntimeInfo(t *testing.T) {
 	}
 }
 
+func TestLocalGateRamp(t *testing.T) {
+	if quickLocalGateStepRPS != 10 || quickLocalGateMaxRPS != 50 {
+		t.Fatalf("local gate ramp = %d→%d, want 10→50", quickLocalGateStepRPS, quickLocalGateMaxRPS)
+	}
+	// The local goal is the mix-implied rate up to the 50 rps ceiling.
+	cases := []struct{ target, want float64 }{
+		{5, 5},
+		{28, 28},
+		{1400, 50},
+	}
+	for _, c := range cases {
+		if got := math.Min(c.target, quickLocalGateMaxRPS); got != c.want {
+			t.Fatalf("goal(%v) = %v, want %v", c.target, got, c.want)
+		}
+	}
+}
+
+func TestHeavyCapacity(t *testing.T) {
+	rate := results.Report{Auto: &results.AutoInfo{Unit: "rps", LastPassRate: 640}}
+	if got := heavyCapacity(rate); got != 640 {
+		t.Fatalf("rate capacity = %v, want 640", got)
+	}
+	vus := results.Report{Runs: []results.Run{{
+		AtSLARPS: 87.5,
+		Samples:  []results.Sample{{VUs: 4, RPS: 87.5, P95Ms: 100}},
+	}}}
+	if got := heavyCapacity(vus); got != 87.5 {
+		t.Fatalf("VU capacity = %v, want 87.5", got)
+	}
+}
+
 func TestQuickScore(t *testing.T) {
 	if got := quickScore(48, 5, 0.10); got != 2400 {
 		t.Fatalf("quickScore(48,5,0.1) = %d, want 2400", got)
@@ -115,6 +147,9 @@ func TestQuickScore(t *testing.T) {
 	}
 	if q.Auto.Start != 1 || q.Auto.Step != 25 || q.Auto.Confirm != 1 || q.Auto.BudgetSec != 600 || q.Auto.Max != 2000 {
 		t.Fatalf("default auto = %+v", q.Auto)
+	}
+	if q.RateStart != 10 || q.RateStep != 50 || q.RateMax != 5000 || q.Uncapped {
+		t.Fatalf("default rate ramp = start %d step %d max %d uncapped %v", q.RateStart, q.RateStep, q.RateMax, q.Uncapped)
 	}
 }
 

@@ -30,6 +30,18 @@ type Config struct {
 	PreVUs int
 	MaxVUs int
 
+	// AutoRPS ramps request rate instead of VUs: double from RateStart until
+	// the SLA breaks, confirm a failure, then step up by
+	// min(RateStep, 10% of the last pass) until the next step fails. RateLinear
+	// steps by RateStep instead of doubling and skips refinement (a bounded
+	// 10, 20, 30… ramp). RateStep 0 disables refinement. RateMax is the safety
+	// ceiling. PreVUs/MaxVUs are sized per step from the rate.
+	AutoRPS    bool
+	RateLinear bool
+	RateStart  int
+	RateStep   int
+	RateMax    int
+
 	OutDir         string
 	K6Path         string
 	NonInteractive bool
@@ -64,6 +76,9 @@ func Default() Config {
 		AutoBudgetSec: 600,
 		PreVUs:        50,
 		MaxVUs:        300,
+		RateStart:     10,
+		RateStep:      50,
+		RateMax:       5000,
 		OutDir:        "results",
 		K6Path:        "k6",
 		PreAuthMethod: "GET",

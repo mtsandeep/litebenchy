@@ -24,6 +24,37 @@ type Sample struct {
 	Resp    *SampleResponse `json:"resp,omitempty"`
 }
 
+// IsRate reports whether this step was driven by an arrival rate rather than a
+// fixed VU count.
+func (s Sample) IsRate() bool { return s.Rate > 0 && s.VUs == 0 }
+
+// LoadLabel renders the step's control setting for tables and reports.
+func (s Sample) LoadLabel() string {
+	if s.IsRate() {
+		return fmt.Sprintf("%.0f rps", s.Rate)
+	}
+	if s.VUs > 0 {
+		return fmt.Sprintf("%d VUs", s.VUs)
+	}
+	return "—"
+}
+
+// Underscheduled reports whether an arrival-rate step missed its own schedule
+// while the server stayed inside the SLA and failure limit. That points at the
+// load generator, not the target.
+func (s Sample) Underscheduled(slaMs int) bool {
+	if s.Rate <= 0 {
+		return false
+	}
+	if s.P95Ms > float64(slaMs) || s.FailPct >= 5 {
+		return false
+	}
+	// Dropped iterations are the direct signal. The throughput check catches a
+	// generator that stalled without recording drops, while leaving room for
+	// setup/teardown overhead on short steps.
+	return s.Dropped > 0 || s.RPS < 0.75*s.Rate
+}
+
 // Mix is the reference request mix used by the quick score.
 type Mix struct {
 	Light   float64 `json:"light"`
@@ -32,39 +63,53 @@ type Mix struct {
 	Heavy   float64 `json:"heavy"`
 }
 
-// Gate is one fixed-load snapshot used to qualify the quick score.
+// Gate is one standard-load check used to qualify the quick score. A local
+// run steps arrival rate 10→50 req/s; an uncapped run ramps until the server
+// breaks, so RPS is the highest passing rate found.
 type Gate struct {
-	Name        string  `json:"name"`
-	RPS         float64 `json:"rps"`
-	AchievedRPS float64 `json:"achieved_rps,omitempty"`
-	P95Ms       float64 `json:"p95_ms"`
-	FailPct     float64 `json:"fail_pct"`
-	Dropped     int     `json:"dropped,omitempty"`
-	Pass        bool    `json:"pass"`
+	Name          string  `json:"name"`
+	RPS           float64 `json:"rps"`                  // highest passing rate found by the ramp
+	TargetRPS     float64 `json:"target_rps,omitempty"` // mix-implied rate used as the pass goal
+	Capped        bool    `json:"capped,omitempty"`
+	AchievedRPS   float64 `json:"achieved_rps,omitempty"`
+	P95Ms         float64 `json:"p95_ms"`
+	FailPct       float64 `json:"fail_pct"`
+	Dropped       int     `json:"dropped,omitempty"`
+	Pass          bool    `json:"pass"`
+	RunnerLimited bool    `json:"runner_limited,omitempty"`
 }
 
 // Score is the single Litebenchy number. Value is the estimated number of
 // concurrent standard users at the SLA, derived from the measured heavy RPS.
 type Score struct {
-	Value        int     `json:"value"`
-	HeavyRPS     float64 `json:"heavy_rps"`
-	HeavyVUs     int     `json:"heavy_vus"`
-	HeavyStopped string  `json:"heavy_stopped,omitempty"` // break, budget, max
-	ThinkSec     float64 `json:"think_sec"`
-	Mix          Mix     `json:"mix"`
-	Gates        []Gate  `json:"gates"`
-	Qualified    bool    `json:"qualified"`
+	Value         int     `json:"value"`
+	HeavyRPS      float64 `json:"heavy_rps"`
+	HeavyVUs      int     `json:"heavy_vus"`
+	HeavyStopped  string  `json:"heavy_stopped,omitempty"` // break, budget, max, runner, error
+	ThinkSec      float64 `json:"think_sec"`
+	Mix           Mix     `json:"mix"`
+	Gates         []Gate  `json:"gates"`
+	Qualified     bool    `json:"qualified"`
+	GatesCapped   bool    `json:"gates_capped,omitempty"`
+	Uncapped      bool    `json:"uncapped,omitempty"`
+	RunnerLimited bool    `json:"runner_limited,omitempty"`
 }
 
-// AutoInfo records how an auto-VU sweep chose its steps.
+// AutoInfo records how an auto sweep chose its steps. Unit is "vus" for a VU
+// sweep or "rps" for an arrival-rate ramp; Start, Step, and Max use that unit.
+// Linear ramps add Step each time instead of doubling.
 type AutoInfo struct {
-	Start         int    `json:"start"`
-	Step          int    `json:"step"`
-	Max           int    `json:"max"`
-	Confirm       int    `json:"confirm"`
-	BudgetSec     int    `json:"budget_sec,omitempty"`
-	LastPassVUs   int    `json:"last_pass_vus"`
-	StoppedReason string `json:"stopped_reason,omitempty"` // break, budget, max, error
+	Unit          string  `json:"unit,omitempty"`
+	Linear        bool    `json:"linear,omitempty"`
+	Start         int     `json:"start"`
+	Step          int     `json:"step"`
+	Max           int     `json:"max"`
+	Confirm       int     `json:"confirm"`
+	BudgetSec     int     `json:"budget_sec,omitempty"`
+	LastPassVUs   int     `json:"last_pass_vus"`
+	LastPassRate  float64 `json:"last_pass_rate,omitempty"`
+	RunnerLimited bool    `json:"runner_limited,omitempty"`
+	StoppedReason string  `json:"stopped_reason,omitempty"` // break, budget, max, runner, error
 }
 
 // SampleResponse is a captured successful response body (truncated) for a run.
@@ -89,6 +134,10 @@ type Run struct {
 	// followed by a higher passing step. They are ignored for the break point
 	// but worth surfacing so the run can be rechecked.
 	Dips []int `json:"dip_vus,omitempty"`
+	// BreakRate and DipRates are the arrival-rate equivalents for an uncapped
+	// rate ramp.
+	BreakRate float64   `json:"break_rate,omitempty"`
+	DipRates  []float64 `json:"dip_rates,omitempty"`
 }
 
 // Report is the top-level artifact written to JSON and rendered to HTML.

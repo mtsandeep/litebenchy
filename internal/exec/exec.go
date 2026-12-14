@@ -75,18 +75,33 @@ type Event struct {
 
 // Result is one completed cell.
 type Result struct {
-	Cell        string
-	ReportPath  string
-	Report      results.Report
-	Elapsed     time.Duration
-	Aborted     bool
-	Snapshot    bool
-	Rate        float64
-	AchievedRPS float64
-	Pass        bool
-	Score       *results.Score
-	Err         error
+	Cell          string
+	ReportPath    string
+	Report        results.Report
+	Elapsed       time.Duration
+	Aborted       bool
+	Gate          bool
+	Rate          float64
+	AchievedRPS   float64
+	Pass          bool
+	RunnerLimited bool
+	Score         *results.Score
+	Err           error
 }
+
+// Default gates step 10 rps at a time and stop at 50 rps: above that a local
+// machine is often the bottleneck, not the server. An uncapped run keeps
+// ramping each gate until the server (or k6) breaks.
+const (
+	quickLocalGateMaxRPS  = 50
+	quickLocalGateStepRPS = 10
+	quickLocalGateBudget  = 180
+
+	// Uncapped phase budgets (seconds). The heavy and gate ramps are bounded
+	// by a confirmed break; these are safety stops, not capacity limits.
+	quickUncappedHeavyBudget = 600
+	quickUncappedGateBudget  = 420
+)
 
 // Quick is the one-click Litebenchy profile.
 type Quick struct {
@@ -96,6 +111,14 @@ type Quick struct {
 	Auto        results.AutoInfo
 	Duration    string
 	SampleLimit int
+
+	// Uncapped ramps every phase with an arrival-rate sweep instead of the
+	// bounded local gate ladder, so the server, not the local machine, sets the
+	// capacity.
+	Uncapped  bool
+	RateStart int
+	RateStep  int
+	RateMax   int
 }
 
 // DefaultQuick returns the reference mix and auto sweep used by "Run litebenchy".
@@ -107,6 +130,9 @@ func DefaultQuick() Quick {
 		Auto:        results.AutoInfo{Start: 1, Step: 25, Max: 2000, Confirm: 1, BudgetSec: 600},
 		Duration:    "10s",
 		SampleLimit: 32,
+		RateStart:   10,
+		RateStep:    50,
+		RateMax:     5000,
 	}
 }
 
@@ -473,7 +499,8 @@ func warmup(ctx context.Context, base string, cell suite.Cell, insecure bool) {
 }
 
 // runQuick deploys Go + SQLite once, measures heavy capacity with an auto-VU
-// sweep, then checks the light/DB gates at the rates the heavy score implies.
+// sweep (or an arrival-rate ramp when uncapped), then checks the light/DB
+// gates: a 10→50 rps step locally, or a ramp to the break when uncapped.
 func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error) {
 	q := plan.Quick
 	if q == nil {
@@ -522,17 +549,24 @@ func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error
 	info := fetchRuntimeInfo(ctx, base, plan.Insecure)
 	out := make([]Result, 0, 4)
 
-	// Heavy auto sweep anchors the score.
+	// Heavy anchors the score: VU auto locally, rate auto when uncapped.
 	emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "warm", Message: "warming the heavy path"})
 	warmup(ctx, base, suite.Cell{Mode: "heavy", Path: "/heavy", Method: "GET"}, plan.Insecure)
 	heavyCfg := quickCfg(plan, "quick:heavy", joinURL(base, "/heavy"), "GET")
-	heavyCfg.AutoVUs = true
-	heavyCfg.VUStart = q.Auto.Start
-	heavyCfg.VUStep = q.Auto.Step
-	heavyCfg.VUMax = q.Auto.Max
-	heavyCfg.VUConfirm = q.Auto.Confirm
-	heavyCfg.AutoBudgetSec = q.Auto.BudgetSec
-	emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "run", Message: "auto VUs until p95 > SLA"})
+	heavyMsg := "auto VUs until p95 > SLA"
+	if q.Uncapped {
+		heavyCfg.AutoRPS = true
+		heavyCfg.AutoBudgetSec = quickUncappedHeavyBudget
+		heavyMsg = fmt.Sprintf("ramp %d rps ×2 until p95 > SLA", q.RateStart)
+	} else {
+		heavyCfg.AutoVUs = true
+		heavyCfg.VUStart = q.Auto.Start
+		heavyCfg.VUStep = q.Auto.Step
+		heavyCfg.VUMax = q.Auto.Max
+		heavyCfg.VUConfirm = q.Auto.Confirm
+		heavyCfg.AutoBudgetSec = q.Auto.BudgetSec
+	}
+	emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "run", Message: heavyMsg})
 	heavyStart := time.Now()
 	heavyRep, runErr := runner.RunWithProgress(ctx, heavyCfg, func(ev runner.Event) {
 		emit(Event{Index: 1, Total: 4, Cell: "quick:heavy", Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
@@ -546,7 +580,7 @@ func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error
 		return []Result{heavyRes}, runErr
 	}
 
-	h, _ := heavyRep.Summary()
+	h := heavyCapacity(heavyRep)
 	heavyVUs := 0
 	if heavyRep.Auto != nil {
 		heavyVUs = heavyRep.Auto.LastPassVUs
@@ -557,29 +591,41 @@ func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error
 	}
 	gates := make([]results.Gate, 0, 3)
 	qualified := h > 0 && totalRate > 0
+	runnerLimited := heavyRep.Auto != nil && heavyRep.Auto.RunnerLimited
+	gatesCapped := false
 
 	if totalRate > 0 {
-		lightRate := math.Round(totalRate * q.Mix.Light)
-		dbReadRate := math.Round(totalRate * q.Mix.DBRead)
-		dbWriteRate := math.Round(totalRate * q.Mix.DBWrite)
+		lightTarget := math.Round(totalRate * q.Mix.Light)
+		dbReadTarget := math.Round(totalRate * q.Mix.DBRead)
+		dbWriteTarget := math.Round(totalRate * q.Mix.DBWrite)
 
-		lightRes := runQuickSnapshot(ctx, plan, base, "quick:light", "/hello", "GET", lightRate, info, 2, emit)
+		// Let the server drain after the heavy sweep before the gate checks. A
+		// saturated heavy step can leave a multi-second backlog; 5 s was not
+		// enough on a 2 vCPU box.
+		time.Sleep(15 * time.Second)
+		lightRes, lightGate := runQuickGate(ctx, plan, base, 2, "light", "/hello", "GET", lightTarget, info, emit)
 		out = append(out, lightRes)
-		lightGate := gateFrom("light", lightRate, lightRes.Report)
 		gates = append(gates, lightGate)
 		qualified = qualified && lightGate.Pass && lightRes.Err == nil
+		runnerLimited = runnerLimited || lightGate.RunnerLimited
 
-		readRes := runQuickSnapshot(ctx, plan, base, "quick:db-read", "/db?id={id}", "GET", dbReadRate, info, 3, emit)
+		time.Sleep(2 * time.Second)
+		readRes, readGate := runQuickGate(ctx, plan, base, 3, "db-read", "/db?id={id}", "GET", dbReadTarget, info, emit)
 		out = append(out, readRes)
-		readGate := gateFrom("db-read", dbReadRate, readRes.Report)
 		gates = append(gates, readGate)
 		qualified = qualified && readGate.Pass && readRes.Err == nil
+		runnerLimited = runnerLimited || readGate.RunnerLimited
 
-		writeRes := runQuickSnapshot(ctx, plan, base, "quick:db-write", "/write", "POST", dbWriteRate, info, 4, emit)
+		time.Sleep(2 * time.Second)
+		writeRes, writeGate := runQuickGate(ctx, plan, base, 4, "db-write", "/write", "POST", dbWriteTarget, info, emit)
 		out = append(out, writeRes)
-		writeGate := gateFrom("db-write", dbWriteRate, writeRes.Report)
 		gates = append(gates, writeGate)
 		qualified = qualified && writeGate.Pass && writeRes.Err == nil
+		runnerLimited = runnerLimited || writeGate.RunnerLimited
+
+		if !q.Uncapped {
+			gatesCapped = lightGate.Capped || readGate.Capped || writeGate.Capped
+		}
 	} else {
 		gates = append(gates,
 			results.Gate{Name: "light"},
@@ -593,14 +639,17 @@ func runQuick(ctx context.Context, plan Plan, emit func(Event)) ([]Result, error
 		heavyStopped = heavyRep.Auto.StoppedReason
 	}
 	score := results.Score{
-		Value:        quickScore(h, q.ThinkSec, q.Mix.Heavy),
-		HeavyRPS:     round2(h),
-		HeavyVUs:     heavyVUs,
-		HeavyStopped: heavyStopped,
-		ThinkSec:     q.ThinkSec,
-		Mix:          q.Mix,
-		Gates:        gates,
-		Qualified:    qualified,
+		Value:         quickScore(h, q.ThinkSec, q.Mix.Heavy),
+		HeavyRPS:      round2(h),
+		HeavyVUs:      heavyVUs,
+		HeavyStopped:  heavyStopped,
+		ThinkSec:      q.ThinkSec,
+		Mix:           q.Mix,
+		Gates:         gates,
+		Qualified:     qualified,
+		GatesCapped:   gatesCapped,
+		Uncapped:      q.Uncapped,
+		RunnerLimited: runnerLimited,
 	}
 	heavyRep.Score = &score
 	heavyRes.Score = &score
@@ -633,8 +682,12 @@ func quickCfg(plan Plan, label, targetURL, method string) config.Config {
 		VUs:         []int{q.Auto.Start},
 		Duration:    q.Duration,
 		Reps:        1,
-		PreVUs:      50,
-		MaxVUs:      300,
+		PreVUs:      100,
+		MaxVUs:      1000,
+		VUConfirm:   q.Auto.Confirm,
+		RateStart:   q.RateStart,
+		RateStep:    q.RateStep,
+		RateMax:     q.RateMax,
 		OutDir:      plan.OutDir,
 		K6Path:      plan.K6Path,
 		Insecure:    plan.Insecure,
@@ -642,27 +695,130 @@ func quickCfg(plan Plan, label, targetURL, method string) config.Config {
 	}
 }
 
-func runQuickSnapshot(ctx context.Context, plan Plan, base, label, path, method string, rate float64, info *results.RuntimeInfo, index int, emit func(Event)) Result {
-	if rate <= 0 {
-		return Result{Cell: label, Snapshot: true, Rate: rate, Err: fmt.Errorf("no capacity to derive %s gate", label)}
+// heavyCapacity is the heavy phase's passing capacity: the last confirmed
+// arrival rate for an uncapped ramp, or the at-SLA throughput of the VU sweep.
+func heavyCapacity(rep results.Report) float64 {
+	if rep.Auto != nil && rep.Auto.LastPassRate > 0 {
+		return rep.Auto.LastPassRate
 	}
+	h, _ := rep.Summary()
+	return h
+}
+
+// gateRamp describes one gate's arrival-rate sweep.
+type gateRamp struct {
+	start     float64
+	max       float64
+	step      float64
+	linear    bool
+	display   float64 // rate shown in the phase table
+	budgetSec int
+}
+
+// runQuickGate measures one standard-load gate. The default run steps 10, 20,
+// 30… up to 50 req/s; an uncapped run ramps until the server breaks and
+// reports the capacity against the mix-implied target.
+func runQuickGate(ctx context.Context, plan Plan, base string, index int, name, path, method string, target float64, info *results.RuntimeInfo, emit func(Event)) (Result, results.Gate) {
+	label := "quick:" + name
+	if target < 1 {
+		return Result{Cell: label, Gate: true, Rate: target, Err: fmt.Errorf("mix target below 1 req/s; gate not measurable")},
+			results.Gate{Name: name, TargetRPS: round2(target)}
+	}
+
+	uncapped := planQuickUncapped(plan)
+	goal := math.Min(target, quickLocalGateMaxRPS)
+	spec := gateRamp{
+		start:     quickLocalGateStepRPS,
+		max:       quickLocalGateMaxRPS,
+		step:      quickLocalGateStepRPS,
+		linear:    true,
+		display:   goal,
+		budgetSec: quickLocalGateBudget,
+	}
+	if uncapped {
+		maxRate := float64(5000)
+		step := 50.0
+		if plan.Quick != nil {
+			if plan.Quick.RateMax > 0 {
+				maxRate = float64(plan.Quick.RateMax)
+			}
+			if plan.Quick.RateStep > 0 {
+				step = float64(plan.Quick.RateStep)
+			}
+		}
+		spec = gateRamp{
+			start:     quickLocalGateStepRPS,
+			max:       maxRate,
+			step:      step,
+			display:   target,
+			budgetSec: quickUncappedGateBudget,
+		}
+		goal = target
+	}
+	if target < spec.start {
+		spec.start = math.Max(1, math.Floor(target))
+	}
+	if spec.max < spec.start {
+		spec.max = spec.start
+	}
+
+	res := runQuickRamp(ctx, plan, base, label, path, method, spec, info, index, emit)
+	g := results.Gate{Name: name, TargetRPS: round2(target), Capped: target > spec.max}
+	if res.Report.Auto != nil {
+		g.RunnerLimited = res.Report.Auto.RunnerLimited
+	}
+	if s, ok := bestRateSample(res.Report); ok {
+		g.RPS = round2(s.Rate)
+		g.AchievedRPS = s.RPS
+		g.P95Ms = s.P95Ms
+		g.FailPct = s.FailPct
+		g.Dropped = s.Dropped
+	}
+	g.Pass = g.RPS > 0 && g.RPS >= goal
+	// A runner limit above the gate's goal does not invalidate a pass.
+	if g.Pass {
+		g.RunnerLimited = false
+	}
+	res.Pass = g.Pass
+	res.RunnerLimited = g.RunnerLimited
+	return res, g
+}
+
+func planQuickUncapped(plan Plan) bool {
+	return plan.Quick != nil && plan.Quick.Uncapped
+}
+
+// runQuickRamp runs a bounded arrival-rate sweep and returns the last passing
+// step. A linear sweep adds spec.step each time; a doubling sweep refines a
+// failure with min(spec.step, 10% of the last pass).
+func runQuickRamp(ctx context.Context, plan Plan, base, label, path, method string, spec gateRamp, info *results.RuntimeInfo, index int, emit func(Event)) Result {
 	cfg := quickCfg(plan, label, joinURL(base, path), method)
-	cfg.Rate = rate
-	cfg.VUs = []int{cfg.PreVUs}
+	cfg.AutoRPS = true
+	cfg.RateLinear = spec.linear
+	cfg.RateStart = int(math.Max(1, math.Floor(spec.start)))
+	cfg.RateMax = int(math.Ceil(spec.max))
+	cfg.RateStep = int(math.Round(spec.step))
+	cfg.AutoBudgetSec = spec.budgetSec
 	warmup(ctx, base, suite.Cell{Mode: label, Path: path, Method: method}, plan.Insecure)
-	emit(Event{Index: index, Total: 4, Cell: label, Stage: "run", Message: fmt.Sprintf("snapshot at %.0f req/s", rate)})
+	msg := fmt.Sprintf("ramp %.0f req/s ×2 until break", spec.start)
+	if spec.linear {
+		msg = fmt.Sprintf("ramp %.0f→%.0f req/s (+%.0f)", spec.start, spec.max, spec.step)
+	}
+	emit(Event{Index: index, Total: 4, Cell: label, Stage: "run", Message: msg})
 	start := time.Now()
 	rep, err := runner.RunWithProgress(ctx, cfg, func(ev runner.Event) {
 		emit(Event{Index: index, Total: 4, Cell: label, Stage: "run", Rep: ev.Rep, Sample: ev.Sample})
 	})
 	rep.Runtime = info
 	res := Result{
-		Cell: label, Report: rep, Err: err, Snapshot: true, Rate: rate,
+		Cell: label, Report: rep, Err: err, Gate: true, Rate: spec.display,
 		Elapsed: time.Since(start),
 	}
-	if len(rep.Runs) > 0 && len(rep.Runs[0].Samples) > 0 {
-		s := rep.Runs[0].Samples[0]
-		res.Pass, res.AchievedRPS = s.Pass, s.RPS
+	if s, ok := bestRateSample(rep); ok {
+		res.Pass, res.AchievedRPS = s.Pass, s.Rate
+	}
+	if rep.Auto != nil {
+		res.RunnerLimited = rep.Auto.RunnerLimited
 	}
 	if err == nil {
 		if p, werr := report.Write(plan.OutDir, rep); werr == nil {
@@ -675,13 +831,28 @@ func runQuickSnapshot(ctx context.Context, plan Plan, base, label, path, method 
 	return res
 }
 
-func gateFrom(name string, rate float64, rep results.Report) results.Gate {
-	g := results.Gate{Name: name, RPS: round2(rate)}
-	if len(rep.Runs) > 0 && len(rep.Runs[0].Samples) > 0 {
-		s := rep.Runs[0].Samples[0]
-		g.AchievedRPS, g.P95Ms, g.FailPct, g.Dropped, g.Pass = s.RPS, s.P95Ms, s.FailPct, s.Dropped, s.Pass
+// bestRateSample returns the highest-rate passing sample, or the highest-rate
+// sample when none passed, for display and gate metrics.
+func bestRateSample(rep results.Report) (results.Sample, bool) {
+	var best, highest results.Sample
+	foundPass, foundAny := false, false
+	for _, run := range rep.Runs {
+		for _, s := range run.Samples {
+			if s.Rate <= 0 {
+				continue
+			}
+			if !foundAny || s.Rate > highest.Rate {
+				highest, foundAny = s, true
+			}
+			if s.Pass && (!foundPass || s.Rate > best.Rate) {
+				best, foundPass = s, true
+			}
+		}
 	}
-	return g
+	if foundPass {
+		return best, true
+	}
+	return highest, foundAny
 }
 
 func round2(v float64) float64 {

@@ -22,9 +22,9 @@
     <span class="kicker">documentation</span>
     <h1>One endpoint. <em>Real</em> numbers.</h1>
     <p>
-      litebenchy is a single-binary load-test runner. It drives a closed-loop k6 sweep at fixed
-      concurrency steps, measures throughput and latency, captures a sample response per step,
-      and renders a self-contained HTML report.
+      litebenchy is a single-binary load-test runner. It drives k6 sweeps at fixed concurrency
+      steps or arrival-rate ramps, measures throughput and latency, captures a sample response per
+      step, and renders a self-contained HTML report.
     </p>
   </div>
 
@@ -115,8 +115,8 @@
   <section id="how-it-works">
     <h2>How it works</h2>
     <ul>
-      <li>Generates a k6 script from the VU steps, think time, method, body, and auth config.</li>
-      <li>Runs a closed loop: each VU sends one request, waits for the response, then sleeps the think time.</li>
+      <li>Generates a k6 script from the VU steps or rate ramp, think time, method, body, and auth config.</li>
+      <li>VU sweeps run closed-loop: each VU sends one request, waits for the response, then sleeps the think time. Rate ramps schedule a target arrival rate instead.</li>
       <li><code>setup()</code> performs an optional pre-auth request once; every VU reuses the resulting session.</li>
       <li>Captures the first successful response per step, capped by <code>--sample-limit</code>.</li>
       <li>Parses k6's summary and writes <code>results/litebenchy-&lt;cell&gt;-&lt;timestamp&gt;.html</code>.</li>
@@ -140,7 +140,7 @@
         <tr><td><code>--real-think</code></td><td><code>5</code></td><td>Assumed real-user think time for the concurrent-user estimate.</td></tr>
         <tr><td><code>--sample-limit</code></td><td><code>16</code></td><td>Max response-body size in KB captured per step; <code>0</code> captures the full body.</td></tr>
         <tr><td><code>--vus</code></td><td><code>10,25,50,100,200</code></td><td>Comma-separated concurrency steps.</td></tr>
-        <tr><td><code>--duration</code></td><td><code>10s</code></td><td>Duration of each VU step.</td></tr>
+        <tr><td><code>--duration</code></td><td><code>10s</code></td><td>Duration of each load step.</td></tr>
         <tr><td><code>--reps</code></td><td><code>3</code></td><td>Repetitions of the whole sweep.</td></tr>
         <tr><td><code>--out</code></td><td><code>results</code></td><td>Report output directory.</td></tr>
         <tr><td><code>--k6</code></td><td>auto</td><td>Path to k6. If omitted: next to litebenchy, then <code>bin/</code>, then <code>PATH</code>.</td></tr>
@@ -201,12 +201,12 @@
     <h2>Reading the report</h2>
     <ul>
       <li><b>At-SLA capacity</b> — the highest step whose p95 is within the target and whose failure rate is under 5%.</li>
-      <li><b>Break point</b> — the first VU step that leaves the SLA or starts failing.</li>
+      <li><b>Break point</b> — the first VU or rate step that leaves the SLA or starts failing.</li>
       <li><b>Per-rep best</b> — each repetition's best step; the winning rep is highlighted.</li>
       <li><b>Combined summary</b> — multi-cell and multi-target runs also write <code>litebenchy-summary-*.html</code>; press <code>c</code> in the TUI to open it.</li>
       <li><b>Dips and fallback</b> — a transient lower-VU dip is marked <code>*</code>. If no step meets the SLA, the page shows the peak observed step and its p95 instead of zero.</li>
       <li><b>Elapsed</b> — total plan time and per-cell warm-up plus measured run time.</li>
-      <li><b>Charts</b> — RPS and p95 against VUs, one line per rep, with the SLA drawn as a dashed line.</li>
+      <li><b>Charts</b> — RPS and p95 against load (VUs or req/s), one line per rep, with the SLA drawn as a dashed line.</li>
       <li><b>Samples</b> — the document icon on a step opens the captured response body.</li>
       <li><b>Concurrent users</b> — <code>RPS × (real think time + service time)</code> at the at-SLA point.</li>
     </ul>
@@ -271,14 +271,25 @@
     <p>
       The one-click <b>Run litebenchy</b> flow deploys Go + SQLite once, doubles heavy VUs, confirms
       a failing step, then steps up from the last pass until the break is tight (10-minute safety cap).
-      It then runs light and DB snapshots at the rates implied by a reference mix
-      (70% light / 10% DB read / 10% DB write / 10% heavy, 5s think).
+      It then steps the light and DB gates from <b>10 to 50 rps in 10 rps increments</b> and
+      compares the passing capacity to a reference mix (70% light / 10% DB read / 10% DB write /
+      10% heavy, 5s think). A gate passes if it reaches 50 rps (or the mix-implied rate when that
+      is lower); rates above 50 are marked capped and unverified.
+    </p>
+    <p>
+      <b>Run litebenchy (uncapped)</b> is the same run for a machine near the target. Every phase keeps
+      ramping until the server breaks: the heavy phase uses <code>10, 20, 40…</code> req/s with
+      <code>min(50, 10%)</code> refinement, and the light/DB gates ramp to their break as well, reporting
+      the passing capacity against the mix-implied targets. If k6 saturates before the server does, the
+      phase is marked <b>runner-limited</b> and the result is a lower bound rather than a failure.
     </p>
     <p>
       The score is <code>heavy RPS × 5 / 0.10 = 50 × heavy RPS</code> — an estimate of concurrent
       standard users, higher is better. The light/DB gates must pass; otherwise the score is marked
       unqualified and the heavy result is an upper bound for that mix. If the heavy sweep hits the
-      10-minute cap or 2000 VU ceiling without a break, the score is a lower bound.
+      10-minute cap or ceiling without a break, the score is a lower bound. The run writes a
+      one-page <code>litebenchy-quick-*.html</code> report with the score, gates, mode, and links to the
+      individual phase reports.
     </p>
 
     <h3>Fixture settings</h3>
@@ -345,7 +356,7 @@
   <section id="caveats">
     <h2>Caveats</h2>
     <ul>
-      <li>This is a <b>single-endpoint, closed-loop</b> test. RPS is throughput under the test's think time, not a user count.</li>
+      <li>This is a <b>single-endpoint</b> test: VU sweeps are closed-loop, arrival-rate ramps are open-loop. RPS is throughput under the test's pacing, not a user count.</li>
       <li>The target is hit <b>as deployed</b>; any reverse proxy, CDN, or TLS terminator is included.</li>
       <li>Reads are <b>warm-cache</b>. SQLite is in-process; MySQL and Postgres are networked.</li>
       <li>Real pages fan out to many endpoints and arrive in bursts — treat At-SLA RPS as a capacity ceiling.</li>

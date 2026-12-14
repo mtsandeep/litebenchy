@@ -117,6 +117,143 @@ func TestWriteIncludesScore(t *testing.T) {
 	}
 }
 
+func TestWriteQuick(t *testing.T) {
+	score := results.Score{
+		Value: 2400, HeavyRPS: 48, HeavyVUs: 35, ThinkSec: 5,
+		Mix: results.Mix{Light: 0.70, DBRead: 0.10, DBWrite: 0.10, Heavy: 0.10},
+		Gates: []results.Gate{
+			{Name: "light", RPS: 336, AchievedRPS: 331, P95Ms: 45, Pass: true},
+			{Name: "db-read", RPS: 48, AchievedRPS: 47, P95Ms: 80, Pass: true},
+		},
+		Qualified: true,
+	}
+	entries := []QuickEntry{
+		{Cell: "quick:heavy", ReportPath: "heavy.html", BreakVUs: 35, AchievedRPS: 48},
+		{Cell: "quick:light", ReportPath: "light.html", Gate: true, Rate: 336, AchievedRPS: 331, Pass: true},
+	}
+	path, err := WriteQuick(t.TempDir(), 3*time.Minute, entries, score)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"Litebenchy score: 2400", "qualified", "quick:heavy", "quick:light", "heavy.html", "light.html", "PASS", "336.0"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("quick report missing %q", want)
+		}
+	}
+}
+
+func TestWriteQuickUncapped(t *testing.T) {
+	score := results.Score{
+		Value: 64000, HeavyRPS: 1280, ThinkSec: 5, Uncapped: true,
+		HeavyStopped: "runner", RunnerLimited: true,
+		Mix: results.Mix{Light: 0.70, DBRead: 0.10, DBWrite: 0.10, Heavy: 0.10},
+		Gates: []results.Gate{
+			{Name: "light", RPS: 8960, TargetRPS: 8960, AchievedRPS: 8960, P95Ms: 40, Pass: true},
+			{Name: "db-read", RPS: 640, TargetRPS: 1280, AchievedRPS: 640, P95Ms: 400, RunnerLimited: true},
+		},
+		Qualified: false,
+	}
+	entries := []QuickEntry{
+		{Cell: "quick:heavy", ReportPath: "heavy.html", AchievedRPS: 1280, BreakRate: 2560, AutoStop: "break"},
+		{Cell: "quick:db-read", ReportPath: "db-read.html", Gate: true, Rate: 1280, AchievedRPS: 640, RunnerLimited: true},
+	}
+	path, err := WriteQuick(t.TempDir(), 12*time.Minute, entries, score)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"uncapped", "runner-limited", "lower bound", "LIMIT", "break 2560 rps", "1280.0"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("uncapped quick report missing %q", want)
+		}
+	}
+}
+
+func TestWriteRateRampReport(t *testing.T) {
+	rep := results.Report{
+		GeneratedAt: time.Now(),
+		Cell:        "quick:heavy",
+		SLAms:       1000,
+		Reps:        1,
+		Mode:        "auto-rate",
+		Duration:    "10s",
+		Auto: &results.AutoInfo{
+			Unit: "rps", Start: 10, Step: 50, Max: 5000, Confirm: 1, BudgetSec: 600,
+			LastPassRate: 1280, StoppedReason: "break",
+		},
+		Runs: []results.Run{{
+			Rep: 1, AtSLARPS: 1280, BreakRate: 2560,
+			Samples: []results.Sample{
+				{Rate: 10, Reqs: 100, RPS: 10, P95Ms: 100, Pass: true},
+				{Rate: 1280, Reqs: 12800, RPS: 1279, P95Ms: 200, Pass: true},
+				{Rate: 2560, Reqs: 24000, RPS: 2400, P95Ms: 1400},
+			},
+		}},
+	}
+	path, err := Write(t.TempDir(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"auto-rate", "10 rps ×2", "step ≤ 50", "1280 rps", "2560.0 rps", "--auto-rate"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("rate report missing %q", want)
+		}
+	}
+}
+
+func TestWriteLinearRateReport(t *testing.T) {
+	rep := results.Report{
+		GeneratedAt: time.Now(),
+		Cell:        "quick:light",
+		SLAms:       1000,
+		Reps:        1,
+		Mode:        "auto-rate",
+		Duration:    "10s",
+		Auto: &results.AutoInfo{
+			Unit: "rps", Linear: true, Start: 10, Step: 10, Max: 50, Confirm: 1,
+			BudgetSec: 180, LastPassRate: 50, StoppedReason: "max",
+		},
+		Runs: []results.Run{{
+			Rep: 1, AtSLARPS: 50,
+			Samples: []results.Sample{
+				{Rate: 10, Reqs: 100, RPS: 10, P95Ms: 40, Pass: true},
+				{Rate: 20, Reqs: 200, RPS: 20, P95Ms: 45, Pass: true},
+				{Rate: 30, Reqs: 300, RPS: 30, P95Ms: 50, Pass: true},
+				{Rate: 40, Reqs: 400, RPS: 40, P95Ms: 55, Pass: true},
+				{Rate: 50, Reqs: 500, RPS: 50, P95Ms: 60, Pass: true},
+			},
+		}},
+	}
+	path, err := Write(t.TempDir(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{"10→50 rps (+10)", "step 10", "--rate-linear"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("linear rate report missing %q", want)
+		}
+	}
+}
+
 func TestWriteSnapshotHidesCharts(t *testing.T) {
 	rep := results.Report{
 		GeneratedAt: time.Now(),

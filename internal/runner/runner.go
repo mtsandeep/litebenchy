@@ -223,10 +223,21 @@ func RunWithProgress(ctx context.Context, cfg config.Config, onProgress func(Eve
 		rep.Mode = "auto"
 		rep.Reps = 1
 		rep.Auto = &results.AutoInfo{
-			Start: cfg.VUStart, Step: cfg.VUStep, Max: cfg.VUMax, Confirm: cfg.VUConfirm,
+			Unit: "vus", Start: cfg.VUStart, Step: cfg.VUStep, Max: cfg.VUMax, Confirm: cfg.VUConfirm,
 			BudgetSec: cfg.AutoBudgetSec,
 		}
 		if err := runAuto(ctx, env, cfg, &rep, emit); err != nil {
+			return rep, err
+		}
+	case cfg.AutoRPS:
+		rep.Mode = "auto-rate"
+		rep.Reps = 1
+		rep.VUs = nil
+		rep.Auto = &results.AutoInfo{
+			Unit: "rps", Linear: cfg.RateLinear, Start: cfg.RateStart, Step: cfg.RateStep, Max: cfg.RateMax,
+			Confirm: cfg.VUConfirm, BudgetSec: cfg.AutoBudgetSec,
+		}
+		if err := runAutoRate(ctx, env, cfg, &rep, emit); err != nil {
 			return rep, err
 		}
 	case cfg.Rate > 0:
@@ -433,6 +444,224 @@ func autoResolution(lo, maxStep int) int {
 	return res
 }
 
+// rateResolution is the arrival-rate refinement step: at most maxStep req/s,
+// and at most 10% of the last passing rate.
+func rateResolution(lo float64, maxStep int) float64 {
+	res := math.Floor(lo / 10)
+	if res < 1 {
+		res = 1
+	}
+	if maxStep > 0 && res > float64(maxStep) {
+		res = float64(maxStep)
+	}
+	return res
+}
+
+// maxVUsForRate sizes the arrival-rate VU pool for the SLA: at the target rate
+// every request may take up to the SLA, so the pool must hold rate×SLA. A
+// little headroom absorbs jitter; the cap keeps a runaway ramp bounded.
+func maxVUsForRate(rate float64, slaMs int) int {
+	if rate <= 0 || slaMs <= 0 {
+		return 100
+	}
+	need := int(math.Ceil(rate * float64(slaMs) / 1000 * 1.2))
+	if need < 100 {
+		need = 100
+	}
+	if need > 4000 {
+		need = 4000
+	}
+	return need
+}
+
+// runnerLimited reports that k6 could not drive the requested rate while the
+// server was still inside the SLA and failure limit. That is a limiter on the
+// load-generating machine (CPU, VU pool, or network), not a server break.
+func runnerLimited(s results.Sample, slaMs int) bool {
+	return s.Underscheduled(slaMs)
+}
+
+// runAutoRate ramps arrival rate from auto.Start, doubling (or adding
+// auto.Step when Linear) until the SLA breaks, then steps up from the last
+// pass by min(auto.Step, 10% of the last pass) until the next step fails. A
+// linear ramp is already bounded by its step, so it skips refinement. A step
+// that cannot meet its own schedule while the server is still inside the SLA
+// is treated as a generator limit: the ramp stops and the run is marked
+// runner-limited.
+func runAutoRate(ctx context.Context, env runEnv, cfg config.Config, rep *results.Report, emit func(Event)) error {
+	auto := rep.Auto
+	run := results.Run{Cell: cfg.Cell, URL: cfg.TargetURL, Rep: 1, SLAms: cfg.SLAms}
+	start := float64(auto.Start)
+	if start < 1 {
+		start = 1
+	}
+	maxRate := float64(auto.Max)
+	if maxRate < start {
+		maxRate = start
+	}
+	budget := time.Duration(auto.BudgetSec) * time.Second
+	if budget <= 0 {
+		budget = 10 * time.Minute
+	}
+	started := time.Now()
+	budgetLeft := func() bool { return time.Since(started) < budget }
+
+	// A short settle between k6 runs lets the server drain, so a hot queue
+	// from the previous step does not skew the next read.
+	const settle = 2 * time.Second
+	firstRun := true
+	settleBeforeRun := func() error {
+		if firstRun {
+			firstRun = false
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(settle):
+			return nil
+		}
+	}
+
+	runAt := func(rate float64, attempt int) (results.Sample, bool, error) {
+		if err := settleBeforeRun(); err != nil {
+			return results.Sample{}, false, err
+		}
+		emit(Event{Phase: "start", Rep: 1, Reps: 1, Rate: rate, Attempt: attempt})
+		stepCfg := cfg
+		stepCfg.MaxVUs = maxVUsForRate(rate, cfg.SLAms)
+		stepCfg.PreVUs = stepCfg.MaxVUs
+		if stepCfg.PreVUs > 500 {
+			stepCfg.PreVUs = 500
+		}
+		s, err := runStep(ctx, env, stepCfg, 0, rate, 1, attempt)
+		if err != nil {
+			return results.Sample{}, false, err
+		}
+		run.Samples = append(run.Samples, s)
+		emit(Event{Phase: "done", Rep: 1, Reps: 1, Rate: rate, Attempt: attempt, Sample: &s})
+		return s, s.Pass, nil
+	}
+
+	// passAt runs one rate step and reruns a failure up to auto.Confirm times.
+	passAt := func(rate float64) (pass, limited bool, err error) {
+		s, ok, err := runAt(rate, 1)
+		if err != nil {
+			return false, false, err
+		}
+		if ok {
+			return true, false, nil
+		}
+		if runnerLimited(s, cfg.SLAms) {
+			return false, true, nil
+		}
+		for a := 2; a <= auto.Confirm+1; a++ {
+			c, ok, err := runAt(rate, a)
+			if err != nil {
+				return false, false, err
+			}
+			if ok {
+				return true, false, nil
+			}
+			if runnerLimited(c, cfg.SLAms) {
+				return false, true, nil
+			}
+		}
+		return false, false, nil
+	}
+
+	lo, hi := 0.0, 0.0
+	for rate := start; rate <= maxRate; {
+		if ctx.Err() != nil {
+			auto.StoppedReason = "error"
+			return ctx.Err()
+		}
+		if !budgetLeft() {
+			auto.StoppedReason = "budget"
+			break
+		}
+		pass, limited, err := passAt(rate)
+		if err != nil {
+			auto.StoppedReason = "error"
+			return err
+		}
+		if limited {
+			auto.RunnerLimited = true
+			auto.StoppedReason = "runner"
+			break
+		}
+		if !pass {
+			hi = rate
+			break
+		}
+		lo = rate
+		if rate >= maxRate {
+			break
+		}
+		next := math.Min(rate*2, maxRate)
+		if auto.Linear {
+			step := float64(auto.Step)
+			if step < 1 {
+				step = 1
+			}
+			next = math.Min(rate+step, maxRate)
+		}
+		if next <= rate {
+			break
+		}
+		rate = next
+	}
+
+	// Step up from the last pass until the next step fails, keeping the
+	// refinement monotonic: passes, then one fail. A zero step or a linear
+	// ramp disables refinement (a gate only needs pass/fail at a known target,
+	// and a linear ramp is already resolved to its step size).
+	if auto.StoppedReason == "" && lo > 0 && hi > lo && auto.Step > 0 && !auto.Linear {
+		for {
+			if ctx.Err() != nil {
+				auto.StoppedReason = "error"
+				return ctx.Err()
+			}
+			if !budgetLeft() {
+				auto.StoppedReason = "budget"
+				break
+			}
+			next := lo + rateResolution(lo, auto.Step)
+			if next >= hi {
+				break
+			}
+			pass, limited, err := passAt(next)
+			if err != nil {
+				auto.StoppedReason = "error"
+				return err
+			}
+			if limited {
+				auto.RunnerLimited = true
+				auto.StoppedReason = "runner"
+				break
+			}
+			if !pass {
+				hi = next
+				break
+			}
+			lo = next
+		}
+	}
+
+	if auto.StoppedReason == "" {
+		if hi > 0 {
+			auto.StoppedReason = "break"
+		} else {
+			auto.StoppedReason = "max"
+		}
+	}
+	auto.LastPassRate = lo
+	run.AtSLARPS, run.BreakRate, run.DipRates = deriveRate(run.Samples, cfg.SLAms)
+	rep.Runs = append(rep.Runs, run)
+	rep.VUs = nil
+	return nil
+}
+
 // runSnapshot runs one constant-arrival-rate snapshot.
 func runSnapshot(ctx context.Context, env runEnv, cfg config.Config, run *results.Run, emit func(Event)) error {
 	emit(Event{Phase: "start", Rep: 1, Reps: 1, Rate: cfg.Rate})
@@ -599,6 +828,41 @@ func derive(samples []results.Sample, slaMs int) (atSLA float64, breakVUs int, d
 	}
 	sort.Ints(dips)
 	return atSLA, breakVUs, dips
+}
+
+// deriveRate is the arrival-rate equivalent of derive: the highest passing
+// achieved RPS and the lowest failing rate above it. A step the generator
+// could not schedule is neither a pass nor a server break, so it is skipped.
+func deriveRate(samples []results.Sample, slaMs int) (atSLA, breakRate float64, dips []float64) {
+	highestGood := 0.0
+	for _, s := range samples {
+		if s.P95Ms <= float64(slaMs) && s.FailPct < 5 && s.Dropped == 0 {
+			if s.RPS > atSLA {
+				atSLA = s.RPS
+			}
+			if s.Rate > highestGood {
+				highestGood = s.Rate
+			}
+		}
+	}
+	for _, s := range samples {
+		if runnerLimited(s, slaMs) {
+			continue
+		}
+		bad := s.P95Ms > float64(slaMs) || s.FailPct >= 5 || s.Dropped > 0
+		if !bad {
+			continue
+		}
+		if s.Rate < highestGood {
+			dips = append(dips, s.Rate)
+			continue
+		}
+		if s.Rate > highestGood && (breakRate == 0 || s.Rate < breakRate) {
+			breakRate = s.Rate
+		}
+	}
+	sort.Float64s(dips)
+	return atSLA, breakRate, dips
 }
 
 func round(f float64, places int) float64 {

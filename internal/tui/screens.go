@@ -255,7 +255,7 @@ func (m Model) viewRunMode(width int) string {
 		body += "\n\n" + badStyle.Render("✕ "+m.err)
 	}
 	return renderCard("Benchmark mode",
-		"Choose a preset or build your own plan.",
+		"A quick score from here, or a full test from a server near the target.",
 		body, width)
 }
 
@@ -453,7 +453,6 @@ func (m Model) viewQuickReview(width int) string {
 	left := strings.Builder{}
 	left.WriteString(labelStyle.Render("TARGET") + "\n")
 	left.WriteString(wordmarkStyle.Render("LiteBin") + "  " + fit(m.server, width-12) + "\n")
-	left.WriteString(mutedStyle.Render("Litebenchy score") + "\n")
 	left.WriteString("\n" + labelStyle.Render("PLAN") + "\n")
 	if q != nil {
 		first := q.Auto.Start
@@ -464,11 +463,21 @@ func (m Model) viewQuickReview(width int) string {
 		if mins <= 0 {
 			mins = 10
 		}
-		left.WriteString(fmt.Sprintf("heavy workload · auto VUs %d, %d, %d…\n", first, first*2, first*4))
-		left.WriteString(fmt.Sprintf("until break · %g min cap\n", mins))
+		if q.Uncapped {
+			left.WriteString(fmt.Sprintf("heavy · ramp %d, %d, %d… rps\n", q.RateStart, q.RateStart*2, q.RateStart*4))
+			left.WriteString("light · DB read · DB write ramp until break\n")
+			left.WriteString(fmt.Sprintf("break or %g min cap\n", mins))
+		} else {
+			left.WriteString(fmt.Sprintf("heavy · auto VUs %d, %d, %d…\n", first, first*2, first*4))
+			left.WriteString("light · DB read · DB write ramp 10 → 50 rps\n")
+			left.WriteString(fmt.Sprintf("break or %g min cap\n", mins))
+		}
 	}
 	left.WriteString("\n" + labelStyle.Render("PROFILE") + "\n")
 	left.WriteString(wordmarkStyle.Render("Auto") + "\n")
+	if q != nil && q.Uncapped {
+		left.WriteString(dimStyle.Render("marks runner-limited if k6 saturates first") + "\n")
+	}
 
 	right := strings.Builder{}
 	right.WriteString(labelStyle.Render("CLEANUP") + "\n")
@@ -485,6 +494,9 @@ func (m Model) viewQuickReview(width int) string {
 	}
 	right.WriteString("\n" + labelStyle.Render("LOAD GENERATOR") + "\n")
 	right.WriteString(wordmarkStyle.Render("this machine") + "\n")
+	if q != nil && q.Uncapped {
+		right.WriteString(dimStyle.Render("run it near the target for full capacity") + "\n")
+	}
 	right.WriteString("\n" + labelStyle.Render("OUTPUT") + "\n")
 	right.WriteString(mutedStyle.Render(plan.OutDir) + "\n")
 
@@ -524,9 +536,15 @@ func (m Model) viewRunning(width int) string {
 		body += fmt.Sprintf("\n\n%s  %s   %s  %s\n",
 			labelStyle.Render("rps"), wordmarkStyle.Render(fmt.Sprintf("%.2f", s.RPS)),
 			labelStyle.Render("p95"), wordmarkStyle.Render(fmt.Sprintf("%.1fms", s.P95Ms)))
-		body += fmt.Sprintf("%s  %s   %s  %s\n",
-			labelStyle.Render("fail"), wordmarkStyle.Render(fmt.Sprintf("%.2f%%", s.FailPct)),
-			labelStyle.Render("vus"), wordmarkStyle.Render(fmt.Sprintf("%d", s.VUs)))
+		if s.Rate > 0 {
+			body += fmt.Sprintf("%s  %s   %s  %s\n",
+				labelStyle.Render("fail"), wordmarkStyle.Render(fmt.Sprintf("%.2f%%", s.FailPct)),
+				labelStyle.Render("rate"), wordmarkStyle.Render(fmt.Sprintf("%.0f/s", s.Rate)))
+		} else {
+			body += fmt.Sprintf("%s  %s   %s  %s\n",
+				labelStyle.Render("fail"), wordmarkStyle.Render(fmt.Sprintf("%.2f%%", s.FailPct)),
+				labelStyle.Render("vus"), wordmarkStyle.Render(fmt.Sprintf("%d", s.VUs)))
+		}
 	}
 	if m.current.Message != "" {
 		body += "\n" + mutedStyle.Render(m.current.Message)
@@ -544,7 +562,7 @@ func (m Model) viewRunning(width int) string {
 	return renderCard("Plan running", "The controller deploys, warms, measures, reports, and cleans up.", body, width)
 }
 
-func (m Model) viewResults(width int) string {
+func (m Model) viewQuickResults(width int) string {
 	var body strings.Builder
 	if m.runErr != nil {
 		if errors.Is(m.runErr, context.Canceled) {
@@ -558,6 +576,37 @@ func (m Model) viewResults(width int) string {
 	}
 	if sc := m.quickScore(); sc != nil {
 		body.WriteString(quickScoreBlock(*sc) + "\n\n")
+	} else {
+		body.WriteString(dimStyle.Render("no score was produced") + "\n\n")
+	}
+	if m.combinedPath != "" {
+		body.WriteString(labelStyle.Render("QUICK REPORT") + "\n")
+		body.WriteString(wordmarkStyle.Render(wrapPath(m.combinedPath, max(20, width-10))) + "\n")
+		body.WriteString(dimStyle.Render("Enter/o or c opens it.") + "\n")
+	} else {
+		body.WriteString(dimStyle.Render("no quick report") + "\n")
+	}
+	if m.err != "" {
+		body.WriteString("\n" + badStyle.Render("✕ "+m.err))
+	}
+	body.WriteString("\n\n" + mutedStyle.Render("n starts a new plan; q quits."))
+	return renderCard("Results", "One score, one report.", body.String(), width)
+}
+
+func (m Model) viewResults(width int) string {
+	if m.plan.Mode == exec.ModeQuick {
+		return m.viewQuickResults(width)
+	}
+	var body strings.Builder
+	if m.runErr != nil {
+		if errors.Is(m.runErr, context.Canceled) {
+			body.WriteString(warnStyle.Render("! run cancelled — showing partial results") + "\n\n")
+		} else {
+			body.WriteString(badStyle.Render("✕ "+m.runErr.Error()) + "\n\n")
+		}
+	}
+	if m.totalElapsed > 0 {
+		body.WriteString(labelStyle.Render("TOTAL ELAPSED") + "  " + wordmarkStyle.Render(formatElapsed(m.totalElapsed)) + "\n\n")
 	}
 	if len(m.results) == 0 {
 		body.WriteString(dimStyle.Render("no cells completed"))
@@ -573,11 +622,7 @@ func (m Model) viewResults(width int) string {
 		cursor = len(m.results) - 1
 	}
 
-	if m.plan.Mode == exec.ModeQuick {
-		body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "RESULT", "RATE", "ELAPSED", "REPORT")) + "\n")
-	} else {
-		body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "AT-SLA", "BREAK", "ELAPSED", "REPORT")) + "\n")
-	}
+	body.WriteString(labelStyle.Render(fmt.Sprintf("  %-28s %-10s %-9s %-8s %s", "CELL", "AT-SLA", "BREAK", "ELAPSED", "REPORT")) + "\n")
 	body.WriteString(dimStyle.Render(strings.Repeat("─", min(width-8, 82))) + "\n")
 	hasDips := false
 	for i, r := range m.results {
@@ -597,7 +642,7 @@ func (m Model) viewResults(width int) string {
 				badStyle.Render("failed: "+fit(r.Err.Error(), 34)) + "\n")
 			continue
 		}
-		if r.Snapshot {
+		if r.Gate {
 			status := goodStyle.Render("PASS")
 			if !r.Pass {
 				status = badStyle.Render("FAIL")
@@ -605,24 +650,6 @@ func (m Model) viewResults(width int) string {
 			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
 				fmt.Sprintf("%-10s ", status) +
 				fmt.Sprintf("%-9s ", fmt.Sprintf("%.0f/%.0f", r.Rate, r.AchievedRPS)) +
-				fmt.Sprintf("%-8s ", formatElapsed(r.Elapsed)) + fit(filepath.Base(r.ReportPath), 32) + "\n")
-			continue
-		}
-		if m.plan.Mode == exec.ModeQuick {
-			at, br := r.Report.Summary()
-			resText := "no break"
-			if br > 0 {
-				resText = fmt.Sprintf("break %d", br)
-			} else if r.Report.Auto != nil {
-				switch r.Report.Auto.StoppedReason {
-				case "budget":
-					resText = "budget"
-				case "max":
-					resText = "ceiling"
-				}
-			}
-			body.WriteString(marker + cellStyle.Render(fmt.Sprintf("%-28s", fit(r.Cell, 28))) + " " +
-				fmt.Sprintf("%-10s ", resText) + fmt.Sprintf("%-9s ", fmt.Sprintf("%.0f rps", at)) +
 				fmt.Sprintf("%-8s ", formatElapsed(r.Elapsed)) + fit(filepath.Base(r.ReportPath), 32) + "\n")
 			continue
 		}
@@ -657,7 +684,7 @@ func (m Model) viewResults(width int) string {
 			break
 		}
 	}
-	if overSLA && m.plan.Mode != exec.ModeQuick {
+	if overSLA {
 		body.WriteString("\n" + dimStyle.Render("— no step met the SLA; select the row for its peak observed step.") + "\n")
 	}
 	if m.combinedPath != "" {
@@ -707,33 +734,37 @@ func (m Model) quickScore() *results.Score {
 }
 
 func quickScoreBlock(s results.Score) string {
+	mode := "local"
+	if s.Uncapped {
+		mode = "uncapped"
+	}
 	verdict := goodStyle.Render("qualified")
-	if !s.Qualified {
+	switch {
+	case s.RunnerLimited:
+		verdict = warnStyle.Render("runner-limited")
+	case !s.Qualified:
 		verdict = warnStyle.Render("unqualified")
 	}
 	var b strings.Builder
 	b.WriteString(labelStyle.Render("LITEBENCHY SCORE") + "  " +
 		accentStyle.Bold(true).Render(fmt.Sprintf("%d", s.Value)) + "  " + verdict + "\n")
-	b.WriteString(dimStyle.Render(fmt.Sprintf(
-		"≈ %d concurrent standard users · heavy %.1f rps · mix %.0f/%.0f/%.0f/%.0f · %.0fs think",
-		s.Value, s.HeavyRPS, s.Mix.Light*100, s.Mix.DBRead*100, s.Mix.DBWrite*100, s.Mix.Heavy*100, s.ThinkSec)) + "\n")
+	b.WriteString(dimStyle.Render(fmt.Sprintf("%-9s %s", "mode", mode)) + "\n")
+	b.WriteString(dimStyle.Render(fmt.Sprintf("%-9s %.1f rps", "heavy", s.HeavyRPS)) + "\n")
 	for _, g := range s.Gates {
-		label := g.Name
-		if g.RPS > 0 {
-			label += fmt.Sprintf(" @ %.0f rps", g.RPS)
+		v := goodStyle.Render("PASS")
+		switch {
+		case g.RunnerLimited:
+			v = warnStyle.Render("LIMIT")
+		case !g.Pass:
+			v = badStyle.Render("FAIL")
 		}
-		status := goodStyle.Render("PASS")
-		if !g.Pass {
-			status = badStyle.Render("FAIL")
-		}
-		detail := fmt.Sprintf("p95 %.1f ms · fail %.2f%% · %.0f rps", g.P95Ms, g.FailPct, g.AchievedRPS)
-		if g.Dropped > 0 {
-			detail += fmt.Sprintf(" · %d dropped", g.Dropped)
-		}
-		b.WriteString("  " + fmt.Sprintf("%-22s", label) + " " + status + "  " + dimStyle.Render(detail) + "\n")
+		b.WriteString(fmt.Sprintf("%-9s %5.0f rps  %s\n", g.Name, g.RPS, v))
 	}
-	if s.HeavyStopped != "" && s.HeavyStopped != "break" {
-		b.WriteString("  " + dimStyle.Render("no confirmed break ("+s.HeavyStopped+") — score is a lower bound") + "\n")
+	switch {
+	case s.RunnerLimited:
+		b.WriteString(dimStyle.Render("the generator saturated first — capacity is a lower bound") + "\n")
+	case s.HeavyStopped != "" && s.HeavyStopped != "break":
+		b.WriteString(dimStyle.Render("no confirmed break — lower bound") + "\n")
 	}
 	return b.String()
 }

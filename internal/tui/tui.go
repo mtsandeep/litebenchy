@@ -545,7 +545,39 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = ""
 		m.combinedPath = ""
 		m.totalElapsed = msg.elapsed
-		if len(msg.results) > 1 && m.plan.Mode != exec.ModeQuick {
+		if m.plan.Mode == exec.ModeQuick {
+			if sc := m.quickScore(); sc != nil {
+				entries := make([]report.QuickEntry, 0, len(msg.results))
+				for _, r := range msg.results {
+					at, br := r.Report.Summary()
+					achieved := r.AchievedRPS
+					if !r.Gate {
+						achieved = at
+					}
+					autoStop := ""
+					if r.Report.Auto != nil {
+						autoStop = r.Report.Auto.StoppedReason
+					}
+					breakRate := 0.0
+					for _, run := range r.Report.Runs {
+						if run.BreakRate > 0 && (breakRate == 0 || run.BreakRate < breakRate) {
+							breakRate = run.BreakRate
+						}
+					}
+					entries = append(entries, report.QuickEntry{
+						Cell: r.Cell, ReportPath: r.ReportPath, Elapsed: r.Elapsed,
+						Gate: r.Gate, Rate: r.Rate, AchievedRPS: achieved,
+						Pass: r.Pass, RunnerLimited: r.RunnerLimited, BreakVUs: br,
+						BreakRate: breakRate, AutoStop: autoStop, Err: r.Err,
+					})
+				}
+				if path, err := report.WriteQuick(m.cfg.OutDir, msg.elapsed, entries, *sc); err == nil {
+					m.combinedPath = path
+				} else {
+					m.err = "quick report: " + err.Error()
+				}
+			}
+		} else if len(msg.results) > 1 {
 			entries := make([]report.CombinedEntry, 0, len(msg.results))
 			for _, r := range msg.results {
 				entries = append(entries, report.CombinedEntry{
@@ -671,7 +703,10 @@ func (m Model) footerHints() string {
 	case scrRunning:
 		return "ctrl+c abort + cleanup"
 	case scrResults:
-		return "↑↓ select   enter/o report   c combined   n new run   q quit"
+		if m.plan.Mode == exec.ModeQuick {
+			return "enter/o quick report   c summary   n new run   q quit"
+		}
+		return "↑↓ select   enter/o report   c summary   n new run   q quit"
 	default:
 		return "ctrl+c quit"
 	}
@@ -828,8 +863,9 @@ func (m *Model) setupScreen() {
 		}
 	case scrRunMode:
 		m.choices = []choice{
-			{Title: "Run litebenchy", Desc: "One-click score"},
-			{Title: "Advanced", Desc: "Full control"},
+			{Title: "Run litebenchy", Desc: "Quick score · best run from your local machine"},
+			{Title: "Run litebenchy (uncapped)", Desc: "Test until it breaks · best run from a server near the target"},
+			{Title: "Advanced", Desc: "Pick suites, stacks, databases, and load profiles"},
 		}
 	case scrProjects:
 		m.buildProjectChoices()
@@ -1454,14 +1490,14 @@ func (m Model) choose() (tea.Model, tea.Cmd) {
 		}
 	case scrRunMode:
 		switch m.cursor {
-		case 0:
+		case 0, 1:
 			if !m.who.HasAdmin() {
 				m.err = "the quick run needs an admin-scope token to deploy and delete the fixture"
 				return m, nil
 			}
-			m.buildQuickPlan()
+			m.buildQuickPlan(m.cursor == 1)
 			m.goTo(scrReview)
-		case 1:
+		case 2:
 			if !m.who.HasAdmin() {
 				m.err = "the benchmark suite needs an admin-scope token to delete projects and volumes"
 				return m, nil
@@ -1719,8 +1755,9 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) buildQuickPlan() {
+func (m *Model) buildQuickPlan(uncapped bool) {
 	q := exec.DefaultQuick()
+	q.Uncapped = uncapped
 	m.plan = exec.Plan{
 		Mode:  exec.ModeQuick,
 		Quick: &q,
@@ -1930,6 +1967,18 @@ func openReport(path string) error {
 }
 
 func (m Model) openSelectedReport() (tea.Model, tea.Cmd) {
+	if m.plan.Mode == exec.ModeQuick {
+		if m.combinedPath == "" {
+			m.err = "the quick report was not written; no score is available"
+			return m, nil
+		}
+		if err := openReport(m.combinedPath); err != nil {
+			m.err = "could not open the quick report: " + err.Error()
+			return m, nil
+		}
+		m.err = ""
+		return m, nil
+	}
 	if len(m.results) == 0 {
 		return m, nil
 	}

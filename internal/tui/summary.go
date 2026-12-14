@@ -137,7 +137,7 @@ func liveBest(samples []runner.Event, slaMs int) string {
 
 func renderSamples(samples []sampleRow, slaMs, limit int) string {
 	var b strings.Builder
-	b.WriteString("  rep  VUs    RPS     med     p95     p99     fail\n")
+	b.WriteString("  rep  VUs/rate RPS     med     p95     p99     fail\n")
 	b.WriteString("  ─────────────────────────────────────────────────\n")
 	if len(samples) == 0 {
 		b.WriteString("  (waiting for the first step to finish…)\n")
@@ -158,8 +158,12 @@ func renderSamples(samples []sampleRow, slaMs, limit int) string {
 			b.WriteString("\n")
 		}
 		lastCell = row.Cell
-		b.WriteString(fmt.Sprintf("  %-4d %-6d %-7.2f %-7.1f %-7.1f %-7.1f %.2f%%\n",
-			ev.Rep, s.VUs, s.RPS, s.MedMs, s.P95Ms, s.P99Ms, s.FailPct))
+		vusText := fmt.Sprintf("%d", s.VUs)
+		if s.Rate > 0 {
+			vusText = fmt.Sprintf("%.0f/s", s.Rate)
+		}
+		b.WriteString(fmt.Sprintf("  %-4d %-8s %-7.2f %-7.1f %-7.1f %-7.1f %.2f%%\n",
+			ev.Rep, vusText, s.RPS, s.MedMs, s.P95Ms, s.P99Ms, s.FailPct))
 	}
 	return b.String()
 }

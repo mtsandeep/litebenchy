@@ -349,13 +349,13 @@ func TestRunModeAndQuickPlan(t *testing.T) {
 	m.screen = scrRunMode
 	m.setupScreen()
 	out := m.View()
-	for _, want := range []string{"Run litebenchy", "Advanced"} {
+	for _, want := range []string{"Run litebenchy", "Run litebenchy (uncapped)", "Advanced"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("run-mode screen missing %q:\n%s", want, out)
 		}
 	}
 
-	m.buildQuickPlan()
+	m.buildQuickPlan(false)
 	if m.plan.Mode != exec.ModeQuick {
 		t.Fatalf("quick plan mode = %q", m.plan.Mode)
 	}
@@ -365,9 +365,21 @@ func TestRunModeAndQuickPlan(t *testing.T) {
 	if m.plan.Quick.Mix.Heavy != 0.10 || m.plan.Quick.ThinkSec != 5 {
 		t.Fatalf("quick plan = %+v", m.plan.Quick)
 	}
+	if m.plan.Quick.Uncapped {
+		t.Fatal("local quick plan should not be uncapped")
+	}
 	m.screen = scrReview
-	if out := m.View(); !strings.Contains(out, "Litebenchy score") {
-		t.Fatalf("quick review missing score model:\n%s", out)
+	if out := m.View(); !strings.Contains(out, "10 → 50") {
+		t.Fatalf("local quick review missing gate ramp:\n%s", out)
+	}
+
+	m.buildQuickPlan(true)
+	if !m.plan.Quick.Uncapped {
+		t.Fatal("uncapped quick plan was not marked uncapped")
+	}
+	m.screen = scrReview
+	if out := m.View(); !strings.Contains(out, "ramp") {
+		t.Fatalf("uncapped quick review missing ramp plan:\n%s", out)
 	}
 }
 

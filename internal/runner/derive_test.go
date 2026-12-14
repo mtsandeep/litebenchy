@@ -144,3 +144,104 @@ func TestDeriveFailureRateAndClean(t *testing.T) {
 		t.Fatalf("clean run at=%.2f break=%d dips=%v", at, br, dips)
 	}
 }
+
+func rateSample(rate, rps, p95, fail float64, dropped int) results.Sample {
+	return results.Sample{Rate: rate, RPS: rps, P95Ms: p95, FailPct: fail, Dropped: dropped}
+}
+
+func TestRateResolution(t *testing.T) {
+	cases := []struct {
+		lo      float64
+		maxStep int
+		want    float64
+	}{
+		{5, 50, 1},
+		{10, 50, 1},
+		{80, 50, 8},
+		{400, 50, 40},
+		{1000, 50, 50},
+		{20, 50, 2},
+	}
+	for _, c := range cases {
+		if got := rateResolution(c.lo, c.maxStep); got != c.want {
+			t.Fatalf("rateResolution(%v, %d) = %v, want %v", c.lo, c.maxStep, got, c.want)
+		}
+	}
+}
+
+func TestMaxVUsForRate(t *testing.T) {
+	cases := []struct {
+		rate float64
+		sla  int
+		want int
+	}{
+		{10, 1000, 100},
+		{1000, 1000, 1200},
+		{5000, 1000, 4000},
+		{0, 1000, 100},
+	}
+	for _, c := range cases {
+		if got := maxVUsForRate(c.rate, c.sla); got != c.want {
+			t.Fatalf("maxVUsForRate(%v, %d) = %d, want %d", c.rate, c.sla, got, c.want)
+		}
+	}
+}
+
+func TestRunnerLimited(t *testing.T) {
+	// Server inside SLA but k6 dropped scheduled iterations: generator limit.
+	if !runnerLimited(rateSample(100, 98, 200, 0, 12), 1000) {
+		t.Fatal("dropped rate step should be runner-limited")
+	}
+	// Throughput far below schedule without drops: also a generator limit.
+	if !runnerLimited(rateSample(100, 40, 200, 0, 0), 1000) {
+		t.Fatal("underscheduled rate step should be runner-limited")
+	}
+	// Slow server: this is a real break, not a generator limit.
+	if runnerLimited(rateSample(100, 40, 1500, 0, 12), 1000) {
+		t.Fatal("over-SLA step must not be runner-limited")
+	}
+	// Schedule met (allowing for setup/teardown overhead).
+	if runnerLimited(rateSample(100, 92, 200, 0, 0), 1000) {
+		t.Fatal("on-schedule step must not be runner-limited")
+	}
+}
+
+func TestDeriveRate(t *testing.T) {
+	at, br, dips := deriveRate([]results.Sample{
+		rateSample(10, 10, 200, 0, 0),
+		rateSample(20, 20, 300, 0, 0),
+		rateSample(40, 39, 1200, 0, 0),
+	}, 1000)
+	if at != 20 {
+		t.Fatalf("at-SLA = %v, want 20", at)
+	}
+	if br != 40 {
+		t.Fatalf("break = %v, want 40", br)
+	}
+	if len(dips) != 0 {
+		t.Fatalf("dips = %v, want none", dips)
+	}
+
+	// A transient dip at 20 is ignored when 40 passes; break is clean.
+	at, br, dips = deriveRate([]results.Sample{
+		rateSample(10, 10, 200, 0, 0),
+		rateSample(20, 20, 1300, 0, 0),
+		rateSample(40, 40, 250, 0, 0),
+	}, 1000)
+	if br != 0 || at != 40 {
+		t.Fatalf("dip run at=%v break=%v", at, br)
+	}
+	if !reflect.DeepEqual(dips, []float64{20}) {
+		t.Fatalf("dips = %v, want [20]", dips)
+	}
+
+	// An underscheduled step is neither a pass nor a server break.
+	at, br, dips = deriveRate([]results.Sample{
+		rateSample(10, 10, 200, 0, 0),
+		rateSample(20, 20, 250, 0, 0),
+		rateSample(40, 8, 300, 0, 30),
+	}, 1000)
+	if br != 0 || at != 20 || len(dips) != 0 {
+		t.Fatalf("runner-limited run at=%v break=%v dips=%v", at, br, dips)
+	}
+}
