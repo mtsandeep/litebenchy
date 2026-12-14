@@ -30,7 +30,7 @@ Published images: <https://hub.docker.com/r/mtsandeep/litebenchy>
 | `GET /` | human-facing summary page (links to the endpoints; not used by tests) |
 | `GET /hello` | tiny unit-of-work bundle + JSON (no DB) |
 | `GET /hello?work=0` | JSON only (pure HTTP floor) |
-| `GET /heavy` | CPU + payload heavy bundle: 256× `sha256` over 64 KiB, 16 KiB response (no DB) |
+| `GET /heavy` | CPU + payload heavy bundle: 1024× `sha256` over 64 KiB, 16 KiB response (no DB) |
 | `GET /db?id=N` | one row from `items` via `DB_ENGINE` |
 | `POST /write` | insert one small row into `writes` (durable), returns `{"ok":true,"id":N}` |
 | `GET /health` | readiness |
@@ -41,7 +41,7 @@ The human-facing page is rendered from `home.html` and links to the Litebenchy d
 
 `/hello` computes the deterministic bundle (Σi², sha256, reverse, numbers) so every stack returns identical bytes.
 
-`/heavy` is the same contract on a heavier workload: it hashes a fixed 64 KiB buffer for 256 rounds and returns a 16 KiB payload. Every stack returns the same digest and payload, so the shared `sha256` field is a correctness check. Override the cost with `?rounds=N` (1–4096).
+`/heavy` is the same contract on a heavier workload: it hashes a fixed 64 KiB buffer for 1024 rounds and returns a 16 KiB payload. Every stack returns the same digest and payload, so the shared `sha256` field is a correctness check; the default digest is `b9b39f5b92d00d1b`. Override the cost with `?rounds=N` (1–4096).
 
 ## Env
 

@@ -108,8 +108,8 @@ cost so the server becomes the bottleneck at low VU counts.
 Per request:
 
 1. Build a fixed **64 KiB** buffer from the repeating ASCII pattern `litebenchy-heavy-`.
-2. `acc = sha256(buffer)`; then repeat **256 times**: `acc = sha256(acc ‖ buffer)`.
-   That is ~16 MiB of hashing per request, identical in every stack.
+2. `acc = sha256(buffer)`; then repeat **1024 times**: `acc = sha256(acc ‖ buffer)`.
+   That is ~64 MiB of hashing per request, identical in every stack.
 3. Return a deterministic **16 KiB** payload built by repeating `hex(acc) + ","`
    and truncating to 16 KiB.
 
@@ -121,9 +121,9 @@ Response:
   "runtime": "go 1.26.2",
   "mode": "heavy",
   "work": {
-    "rounds": 256,
+    "rounds": 1024,
     "bytes": 65536,
-    "sha256": "<first 16 hex of acc>",
+    "sha256": "b9b39f5b92d00d1b",
     "payload": "<16 KiB>"
   },
   "ts": 1796123456789
@@ -133,10 +133,11 @@ Response:
 - `rounds` can be overridden with `?rounds=N` (clamped 1..4096) for calibration;
   the suite always uses the default so runs stay comparable.
 - The bytes, final digest, and payload are identical across Go, Rust, Node,
-  Python, and PHP. The `sha256` field is a free correctness check.
-- Measured reference: ~13.5 ms of service time on a fast dev core (≈74 RPS at
-  1 VU, think 0), versus ~0.4 ms for `/hello` — about 35× the CPU per request.
-  Expect roughly 25–60 ms on a 1 vCPU VPS depending on SHA extensions, so the
+  Python, and PHP. The `sha256` field is a free correctness check; the default
+  1024-round digest is `b9b39f5b92d00d1b` (it changes with `?rounds=N`).
+- Reference: ~54 ms of service time on a fast dev core (≈18 RPS at
+  1 VU, think 0), versus ~0.4 ms for `/hello` — over 100× the CPU per request.
+  Expect roughly 50–240 ms on a 1 vCPU VPS depending on SHA extensions, so the
   heavy sweep breaks at a handful of VUs and the 16 KiB payload keeps the
   local network out of the way. Calibrate with `?rounds=N` if your target is
   much faster or slower.
@@ -236,7 +237,7 @@ Structural caveat (documented, not "fixed"): SQLite is **in-process**, MySQL/Pos
   8… until a step fails, reruns the failing step `--vu-confirm` times (default
   1), then steps up from the last pass by `min(--vu-step, 10% of the last pass)`
   (default 25 VUs) until the next step fails. It stops at the confirmed break,
-  a **10-minute budget** (`--auto-budget`), or the **2000 VU ceiling**
+  a **30-minute budget** (`--auto-budget`), or the **2000 VU ceiling**
   (`--vu-max`); the latter two are safety stops, not capacity limits. If either
   is hit without a break, the run reports that instead of a break point. A
   **2 s settle** between k6 runs lets the server drain before the next read.
@@ -362,8 +363,8 @@ Disk is **not** inferred from the web benchmark (per-request file reads hit page
 | Decision | Choice |
 |---|---|
 | No-DB workload | `/hello` light bundle (JSON + Σi² + sha256 + reverse + numbers) |
-| Heavy workload | `/heavy` 256-round CPU chain + 16 KiB payload; Table C uses the Heavy profile |
-| Auto-VU mode | Double 1, 2, 4…, confirm a failure, step up from the last pass; 10-min budget / 2000 VU ceiling |
+| Heavy workload | `/heavy` 1024-round CPU chain + 16 KiB payload; Table C uses the Heavy profile |
+| Auto-VU mode | Double 1, 2, 4…, confirm a failure, step up from the last pass; 30-min budget / 2000 VU ceiling |
 | Auto-rate mode | Double 10, 20, 40… req/s, confirm, refine by `min(50, 10%)`; `--rate-linear` steps 10, 20, 30…; runner-limited when k6 cannot drive the rate |
 | Litebenchy score | `50 × heavy RPS`; local gates step 10→50 rps, uncapped gates ramp to the break |
 | File read / disk in web test | No; `fio` separately |

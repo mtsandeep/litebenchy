@@ -534,7 +534,7 @@ func (m Model) viewRunning(width int) string {
 	if m.current.Sample != nil {
 		s := m.current.Sample
 		body += fmt.Sprintf("\n\n%s  %s   %s  %s\n",
-			labelStyle.Render("rps"), wordmarkStyle.Render(fmt.Sprintf("%.2f", s.RPS)),
+			labelStyle.Render("rps"), wordmarkStyle.Render(fmt.Sprintf("%.0f", s.RPS)),
 			labelStyle.Render("p95"), wordmarkStyle.Render(fmt.Sprintf("%.1fms", s.P95Ms)))
 		if s.Rate > 0 {
 			body += fmt.Sprintf("%s  %s   %s  %s\n",

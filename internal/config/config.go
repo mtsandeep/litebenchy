@@ -73,7 +73,7 @@ func Default() Config {
 		VUStep:        25,
 		VUMax:         2000,
 		VUConfirm:     1,
-		AutoBudgetSec: 600,
+		AutoBudgetSec: 1800,
 		PreVUs:        50,
 		MaxVUs:        300,
 		RateStart:     10,

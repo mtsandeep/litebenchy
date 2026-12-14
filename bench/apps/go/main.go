@@ -70,7 +70,7 @@ const (
 	rows = 10000
 
 	heavyBytes   = 65536
-	heavyRounds  = 256
+	heavyRounds  = 1024
 	heavyPayload = 16384
 	heavyPattern = "litebenchy-heavy-"
 )

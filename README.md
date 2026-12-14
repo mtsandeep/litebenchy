@@ -168,7 +168,7 @@ report: results/litebenchy-go-mysql-YYYYMMDD-HHMMSS.html
 | `--vu-step` | `25` | Auto mode: max refinement resolution (VUs). |
 | `--vu-max` | `2000` | Auto mode: hard VU ceiling (safety stop). |
 | `--vu-confirm` | `1` | Auto mode: reruns of a failing step before the break is accepted. |
-| `--auto-budget` | `600` | Auto mode: time budget in seconds (safety stop). |
+| `--auto-budget` | `1800` | Auto mode: time budget in seconds (safety stop). |
 | `--auto-rate` | `false` | Auto rates: ramp arrival rate instead of VUs. |
 | `--rate-linear` | `false` | Auto-rate: add `--rate-step` each time instead of doubling (bounded ramps). |
 | `--rate-start` | `10` | Auto-rate: first rate in req/s. |
@@ -261,7 +261,7 @@ Hit a URL once that establishes a session; litebenchy captures the `Set-Cookie` 
 
 **Run litebenchy** deploys Go + SQLite once and produces a single number, higher is better. There are two modes:
 
-- **Run litebenchy** (local) — the heavy phase doubles VUs (`1,2,4,8…`), reruns a failing step once to confirm, then steps up from the last pass until the next step fails; it stops at the confirmed break or the 10-minute safety cap. The light and DB gates step from **10 to 50 rps in 10 rps increments**. A gate passes if it reaches 50 rps (or the mix-implied rate, when that is lower); the full-mix rate above 50 is marked capped and unverified.
+- **Run litebenchy** (local) — the heavy phase doubles VUs (`1,2,4,8…`), reruns a failing step once to confirm, then steps up from the last pass until the next step fails; it stops at the confirmed break or the 30-minute safety cap. The light and DB gates step from **10 to 50 rps in 10 rps increments**. A gate passes if it reaches 50 rps (or the mix-implied rate, when that is lower); the full-mix rate above 50 is marked capped and unverified.
 - **Run litebenchy (uncapped)** — the same structure, but every phase uses an **arrival-rate ramp** that keeps going until the server breaks. The heavy phase uses `10, 20, 40…` req/s with `min(50, 10%)` refinement; the light and DB gates also ramp to their break and report the passing capacity against the mix targets. Run it from a machine near the target. If k6 saturates before the server does, the phase is marked **runner-limited** and the result is a lower bound.
 - **Score** — estimated concurrent standard users: `heavy RPS × 5 / 0.10 = 50 × heavy RPS`. A box at 48 heavy req/s scores **2,400**.
 

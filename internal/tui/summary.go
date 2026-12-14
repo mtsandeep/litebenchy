@@ -162,7 +162,7 @@ func renderSamples(samples []sampleRow, slaMs, limit int) string {
 		if s.Rate > 0 {
 			vusText = fmt.Sprintf("%.0f/s", s.Rate)
 		}
-		b.WriteString(fmt.Sprintf("  %-4d %-8s %-7.2f %-7.1f %-7.1f %-7.1f %.2f%%\n",
+		b.WriteString(fmt.Sprintf("  %-4d %-8s %-7.0f %-7.1f %-7.1f %-7.1f %.2f%%\n",
 			ev.Rep, vusText, s.RPS, s.MedMs, s.P95Ms, s.P99Ms, s.FailPct))
 	}
 	return b.String()

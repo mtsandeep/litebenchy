@@ -621,7 +621,7 @@ func TestRenderSamplesPreservesRepAndSeparatesCells(t *testing.T) {
 	}
 
 	out := renderSamples(rows, 1000, 8)
-	for _, want := range []string{"  1   ", "  2   ", "11.00", "12.00", "21.00"} {
+	for _, want := range []string{"  1   ", "  2   ", "11", "12", "21"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("samples missing %q:\n%s", want, out)
 		}

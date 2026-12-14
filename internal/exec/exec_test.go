@@ -145,7 +145,7 @@ func TestQuickScore(t *testing.T) {
 	if math.Abs(sum-1) > 1e-9 {
 		t.Fatalf("default mix sums to %v, want 1", sum)
 	}
-	if q.Auto.Start != 1 || q.Auto.Step != 25 || q.Auto.Confirm != 1 || q.Auto.BudgetSec != 600 || q.Auto.Max != 2000 {
+	if q.Auto.Start != 1 || q.Auto.Step != 25 || q.Auto.Confirm != 1 || q.Auto.BudgetSec != 1800 || q.Auto.Max != 2000 {
 		t.Fatalf("default auto = %+v", q.Auto)
 	}
 	if q.RateStart != 10 || q.RateStep != 50 || q.RateMax != 5000 || q.Uncapped {

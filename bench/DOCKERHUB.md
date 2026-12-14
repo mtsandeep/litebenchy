@@ -34,7 +34,7 @@ Images are published only for `v*` release tags. Pushes to `main` publish nothin
 |---|---|
 | `GET /hello` | Deterministic unit-of-work bundle: JSON, numbers, Σi², sha256, reverse |
 | `GET /hello?work=0` | JSON only — pure HTTP floor |
-| `GET /heavy` | CPU + payload heavy bundle: 256× `sha256` over 64 KiB, 16 KiB response |
+| `GET /heavy` | CPU + payload heavy bundle: 1024× `sha256` over 64 KiB, 16 KiB response |
 | `GET /db?id=N` | One row from `items` via `DB_ENGINE` |
 | `POST /write` | One durable insert into `writes` |
 | `GET /health` | Readiness |

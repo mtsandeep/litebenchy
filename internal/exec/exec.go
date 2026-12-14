@@ -99,7 +99,7 @@ const (
 
 	// Uncapped phase budgets (seconds). The heavy and gate ramps are bounded
 	// by a confirmed break; these are safety stops, not capacity limits.
-	quickUncappedHeavyBudget = 600
+	quickUncappedHeavyBudget = 1800
 	quickUncappedGateBudget  = 420
 )
 
@@ -127,7 +127,7 @@ func DefaultQuick() Quick {
 		Mix:         results.Mix{Light: 0.70, DBRead: 0.10, DBWrite: 0.10, Heavy: 0.10},
 		ThinkSec:    5,
 		SLAms:       1000,
-		Auto:        results.AutoInfo{Start: 1, Step: 25, Max: 2000, Confirm: 1, BudgetSec: 600},
+		Auto:        results.AutoInfo{Start: 1, Step: 25, Max: 2000, Confirm: 1, BudgetSec: 1800},
 		Duration:    "10s",
 		SampleLimit: 32,
 		RateStart:   10,

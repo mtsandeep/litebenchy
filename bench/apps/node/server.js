@@ -10,7 +10,7 @@ const ROWS = 10000;
 const PAYLOAD = 'abcdefghij'.repeat(20); // 200 chars
 
 const HEAVY_BYTES = 65536;
-const HEAVY_ROUNDS = 256;
+const HEAVY_ROUNDS = 1024;
 const HEAVY_PAYLOAD = 16384;
 const HEAVY_PATTERN = Buffer.from('litebenchy-heavy-');
 
@@ -204,7 +204,7 @@ function heavyRoundCount(raw) {
   return Math.max(1, Math.min(4096, n));
 }
 
-// Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+// Deterministic CPU + payload bundle: 1024 rounds of sha256(acc || 64 KiB buffer),
 // then a 16 KiB payload derived from the final digest. Must match every stack.
 function computeHeavy(rounds) {
   const buf = Buffer.alloc(HEAVY_BYTES);

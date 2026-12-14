@@ -1,7 +1,7 @@
 <?php
 
 const HEAVY_BYTES = 65536;
-const HEAVY_ROUNDS = 256;
+const HEAVY_ROUNDS = 1024;
 const HEAVY_PAYLOAD = 16384;
 const HEAVY_PATTERN = 'litebenchy-heavy-';
 
@@ -105,7 +105,7 @@ function heavy_rounds(string $raw): int
     return min(4096, $n);
 }
 
-// Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+// Deterministic CPU + payload bundle: 1024 rounds of sha256(acc || 64 KiB buffer),
 // then a 16 KiB payload derived from the final digest. Must match every stack.
 function compute_heavy(int $rounds): array
 {

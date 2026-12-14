@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ROWS: i64 = 10000;
 const HEAVY_BYTES: usize = 65536;
-const HEAVY_ROUNDS: usize = 256;
+const HEAVY_ROUNDS: usize = 1024;
 const HEAVY_PAYLOAD: usize = 16384;
 const HEAVY_PATTERN: &[u8] = b"litebenchy-heavy-";
 

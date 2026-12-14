@@ -25,7 +25,7 @@ ROWS = 10000
 PAYLOAD = "abcdefghij" * 20  # 200 chars
 
 HEAVY_BYTES = 65536
-HEAVY_ROUNDS = 256
+HEAVY_ROUNDS = 1024
 HEAVY_PAYLOAD = 16384
 HEAVY_PATTERN = b"litebenchy-heavy-"
 
@@ -264,7 +264,7 @@ def heavy_rounds(raw) -> int:
     return max(1, min(4096, n))
 
 
-# Deterministic CPU + payload bundle: 256 rounds of sha256(acc || 64 KiB buffer),
+# Deterministic CPU + payload bundle: 1024 rounds of sha256(acc || 64 KiB buffer),
 # then a 16 KiB payload derived from the final digest. Must match every stack.
 def compute_heavy(rounds: int) -> dict:
     buf = (HEAVY_PATTERN * (HEAVY_BYTES // len(HEAVY_PATTERN) + 1))[:HEAVY_BYTES]
